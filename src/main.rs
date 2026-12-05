@@ -78,13 +78,15 @@ async fn main() {
     }
 
     let pool = SqlitePoolOptions::new()
-        .max_connections(8)
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(30))
         .connect_with(
             SqliteConnectOptions::new()
                 .filename(config.database_path())
                 .create_if_missing(true)
                 .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-                .busy_timeout(Duration::from_secs(10)),
+                .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
+                .busy_timeout(Duration::from_secs(30)),
         )
         .await
         .expect("failed to open database");
