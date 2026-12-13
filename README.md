@@ -439,7 +439,20 @@ Implements the endpoints the launcher routes to a self-hosted cloud server:
 - `GET /profile/games/artwork`, `GET /profile/games/artwork/{userId}` — the
   launcher reads these back to repaint its library and to show other members'
   custom images on their profiles
-- `GET|POST|DELETE /profile/download-sources`
+- `GET /profile/games/artifacts/shared-with-me?objectId=&shop=`,
+  `POST /profile/games/artifacts/{id}/share`, `DELETE …/{id}/share/{recipientId}`,
+  `GET …/{id}/shares` — sharing a legacy backup with friends (launcher 4.x only)
+- `GET|POST|DELETE /profile/hidden-games` — games the user concealed or hid on
+  official Hydra, mirrored here so the artwork, stats, recent achievements and
+  playtime this server answers for other members leave them out
+- `GET|POST /profile/playtime`, `GET /profile/playtime/{userId}` — per-day
+  playtime for the profile heatmap
+- `GET /profile/members/{userId}` — whether a profile belongs to this server
+  (`{ isMember }`), for the "same server" badge
+- `GET /profile/banners/{userId}`, `DELETE /profile/banner` — the banner a
+  member uploaded here, read back where official Hydra has none
+- `GET|POST|DELETE /profile/download-sources` (`DELETE` takes the launcher's
+  `all=` and `downloadSourceId=` as well as `removeAll=`, `id=` and `url=`)
 - `GET /profile/emulation-saves`, `POST /profile/emulation-saves/upload-url`,
   `POST …/{id}/commit`, `POST …/{id}/download-url`, `PUT|DELETE …/{id}`
 - `POST /presigned-urls/{background-image|profile-image}` — profile image
@@ -675,6 +688,41 @@ of what it adds runs on official Hydra, on paths this server doesn't serve:
 The achievement sync, souvenir, artwork, download-source, hidden-game, playtime
 and banner calls are all unchanged.
 
+### Launcher 5.0 (the Rust rewrite)
+
+Upstream rewrote the launcher in Rust for 5.0. The fork's self-hosted layer is
+being ported onto it; until a fork 5.x release is out, stay on fork launcher
+4.4.x. **Deploy this server version before anyone moves to a fork 5.x
+build.** Everything below also applies to 4.x launchers, which keep working.
+
+What changed on this side for 5.x:
+
+- **Cloud Save V2 keeps one snapshot id per game.** The launcher (4.x and
+  5.x alike) uploads each version after the first expecting the game's
+  current snapshot id back, and throws away a commit whose id moved. Older
+  servers minted a new id at every upload, so every second and later upload
+  of a game failed in the launcher after the server had already stored it.
+  A commit now hands the game's id to the new version and keeps the replaced
+  one (when kept) under an id of its own; restoring a kept version swaps the
+  same way.
+- **A commit re-checks the version it was prepared from** and answers `409`
+  with `code: game/cloud-save-snapshot-conflict` when another machine
+  committed in between, instead of silently replacing that machine's save.
+- **Emulation saves** send `fileName` as `""` rather than `null`; 5.x drops a
+  save with a null name.
+- **Download sources**: `DELETE` understands the launcher's `all=` and
+  `downloadSourceId=` (before, every delete removed nothing).
+- **Souvenirs**: 5.x syncs achievements without `shop`/`objectId`, so a
+  souvenir can be stored before its game's key is known; the next sync that
+  carries the key repairs it. The profile list fills each achievement's
+  display name, description, icon and points from the official catalogue,
+  which 5.x no longer joins itself.
+
+The rest of the endpoint set and every wire format are unchanged. Of what
+5.x adds, cloud gifts, save statistics, RetroAchievements sync, the
+play-activity leaderboard heatmap and the new screenshot tiers all run on
+official Hydra and never come here.
+
 ### HD screenshots
 
 Launcher 4.3.0 uploads screenshots to official Hydra, at 1280×720 for an
@@ -755,7 +803,7 @@ path in the error.
 `GET /capabilities` (unauthenticated) reports what this build supports:
 
 ```json
-{ "name": "hydra-server", "version": "4.4.0", "features": ["cloud-saves-v2", "cloud-saves-v2-epic", "cloud-saves-v2-recompilation", "souvenirs", "screenshots-hd", "..."] }
+{ "name": "hydra-server", "version": "5.0.1", "features": ["cloud-saves-v2", "cloud-saves-v2-epic", "cloud-saves-v2-recompilation", "souvenirs", "screenshots-hd", "..."] }
 ```
 
 The launcher checks this before enabling a feature whose endpoints might not
