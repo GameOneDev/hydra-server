@@ -43,6 +43,8 @@ const PENDING_SNAPSHOT_TTL_SECONDS: i64 = 24 * 60 * 60;
 /// upload never landed.
 const PENDING_SNAPSHOT_NOT_FOUND: &str = "game/cloud-save-pending-snapshot-not-found";
 const PENDING_SNAPSHOT_INCOMPLETE: &str = "game/cloud-save-pending-snapshot-incomplete";
+/// Another machine committed after this upload was prepared.
+const SNAPSHOT_CONFLICT: &str = "game/cloud-save-snapshot-conflict";
 
 fn is_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
@@ -676,15 +678,27 @@ pub async fn commit_snapshot(
 
     let mut tx = state.pool.begin().await?;
 
-    let superseded: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM cloud_save_snapshots
+    let current: Option<(String, i64)> = sqlx::query_as(
+        "SELECT id, version FROM cloud_save_snapshots
          WHERE user_id = ? AND shop = ? AND object_id = ? AND status = 'committed'",
     )
     .bind(user_id)
     .bind(&shop)
     .bind(&object_id)
-    .fetch_all(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
+
+    /* Prepare checked `baseVersion`, but two machines can both prepare from
+    the same version; the second commit would silently replace the first.
+    The launcher answers a 409 by syncing again. */
+    let current_version = current.as_ref().map(|(_, version)| *version).unwrap_or(0);
+    if current_version != version - 1 {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "cloud save has changed on another device — sync again before uploading",
+        )
+        .with_extra(json!({ "code": SNAPSHOT_CONFLICT })));
+    }
 
     let mut retained = 0usize;
 
@@ -699,7 +713,7 @@ pub async fn commit_snapshot(
         .fetch_all(&mut *tx)
         .await?;
 
-        for id in superseded.iter().chain(kept.iter()) {
+        for id in current.iter().map(|(id, _)| id).chain(kept.iter()) {
             sqlx::query("DELETE FROM cloud_save_snapshot_files WHERE snapshot_id = ?")
                 .bind(id)
                 .execute(&mut *tx)
@@ -709,27 +723,33 @@ pub async fn commit_snapshot(
                 .execute(&mut *tx)
                 .await?;
         }
-    } else {
-        for id in &superseded {
-            sqlx::query(
-                "UPDATE cloud_save_snapshots SET status = 'superseded', updated_at = ?
-                 WHERE id = ?",
-            )
-            .bind(&now)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        }
-        retained = superseded.len();
+    } else if let Some((id, _)) = &current {
+        /* The replaced version steps aside under an id of its own, so the
+        game's id can pass to the new version. */
+        let aside = Uuid::new_v4().to_string();
+        rekey_snapshot(&mut tx, id, &aside, "superseded", &now).await?;
+        retained = 1;
     }
 
-    sqlx::query(
-        "UPDATE cloud_save_snapshots SET status = 'committed', updated_at = ? WHERE id = ?",
-    )
-    .bind(&now)
-    .bind(&payload.pending_snapshot_id)
-    .execute(&mut *tx)
-    .await?;
+    /* The launcher expects a game's current snapshot to keep one id for its
+    whole life (it rejects a commit whose id moved), so the new version takes
+    over the id of the one it replaces. The first version keeps its own. */
+    let snapshot_id = match &current {
+        Some((id, _)) => {
+            rekey_snapshot(&mut tx, &payload.pending_snapshot_id, id, "committed", &now).await?;
+            id.clone()
+        }
+        None => {
+            sqlx::query(
+                "UPDATE cloud_save_snapshots SET status = 'committed', updated_at = ? WHERE id = ?",
+            )
+            .bind(&now)
+            .bind(&payload.pending_snapshot_id)
+            .execute(&mut *tx)
+            .await?;
+            payload.pending_snapshot_id.clone()
+        }
+    };
 
     tx.commit().await?;
 
@@ -751,7 +771,7 @@ pub async fn commit_snapshot(
         )
         .game(&shop, &object_id)
         .detail(serde_json::json!({
-            "snapshotId": payload.pending_snapshot_id,
+            "snapshotId": snapshot_id,
             "version": version,
             "fileCount": file_count,
             "hostname": snapshot.get::<Option<String>, _>("hostname"),
@@ -763,12 +783,52 @@ pub async fn commit_snapshot(
     .await;
 
     Ok(Json(CommitSnapshotResponse {
-        snapshot_id: payload.pending_snapshot_id,
+        snapshot_id,
         version,
         file_count,
         total_size_bytes: total_size,
         aggregate_hash,
     }))
+}
+
+/// Moves a snapshot row and its manifest to `to`, with `status`.
+///
+/// The manifest's foreign key has no `ON UPDATE CASCADE`, so the row is copied
+/// under the new id, the manifest repointed, and the old row deleted. `to` must
+/// be free: callers delete or move the row holding it first.
+async fn rekey_snapshot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    from: &str,
+    to: &str,
+    status: &str,
+    now: &str,
+) -> ApiResult<()> {
+    sqlx::query(
+        "INSERT INTO cloud_save_snapshots
+           (id, user_id, shop, object_id, version, aggregate_hash, file_count,
+            total_size_in_bytes, platform, hostname, custom_path_raw_paths,
+            variants, status, created_at, updated_at)
+         SELECT ?, user_id, shop, object_id, version, aggregate_hash, file_count,
+                total_size_in_bytes, platform, hostname, custom_path_raw_paths,
+                variants, ?, created_at, ?
+         FROM cloud_save_snapshots WHERE id = ?",
+    )
+    .bind(to)
+    .bind(status)
+    .bind(now)
+    .bind(from)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("UPDATE cloud_save_snapshot_files SET snapshot_id = ? WHERE snapshot_id = ?")
+        .bind(to)
+        .bind(from)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("DELETE FROM cloud_save_snapshots WHERE id = ?")
+        .bind(from)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1063,36 +1123,58 @@ pub async fn restore_snapshot(
     .fetch_one(&mut *tx)
     .await?;
 
-    /* Demote first: only one snapshot per game may be committed. The one
-    stepping aside is kept, so the restore can be undone. */
-    sqlx::query(
-        "UPDATE cloud_save_snapshots SET status = 'superseded', updated_at = ?
-         WHERE user_id = ? AND shop = ? AND object_id = ? AND status = 'committed'",
-    )
-    .bind(&now)
-    .bind(user_id)
-    .bind(&shop)
-    .bind(&object_id)
-    .execute(&mut *tx)
-    .await?;
-
-    let restored = sqlx::query(
-        "UPDATE cloud_save_snapshots SET status = 'committed', version = ?, updated_at = ?
+    let still_retained: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM cloud_save_snapshots
          WHERE id = ? AND user_id = ? AND status = 'superseded'",
     )
-    .bind(next_version)
-    .bind(&now)
     .bind(&id)
     .bind(user_id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if restored != 1 {
+    .fetch_optional(&mut *tx)
+    .await?;
+    if still_retained.is_none() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "snapshot is no longer retained",
         ));
     }
+
+    let current: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM cloud_save_snapshots
+         WHERE user_id = ? AND shop = ? AND object_id = ? AND status = 'committed'",
+    )
+    .bind(user_id)
+    .bind(&shop)
+    .bind(&object_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    /* Demote first: only one snapshot per game may be committed. The one
+    stepping aside is kept under an id of its own, so the restore can be
+    undone, and the restored version takes over the game's id (the launcher
+    expects that id never to move). */
+    let snapshot_id = match current {
+        Some(current) => {
+            let aside = Uuid::new_v4().to_string();
+            rekey_snapshot(&mut tx, &current, &aside, "superseded", &now).await?;
+            rekey_snapshot(&mut tx, &id, &current, "committed", &now).await?;
+            current
+        }
+        None => {
+            sqlx::query(
+                "UPDATE cloud_save_snapshots SET status = 'committed', updated_at = ? WHERE id = ?",
+            )
+            .bind(&now)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            id.clone()
+        }
+    };
+    sqlx::query("UPDATE cloud_save_snapshots SET version = ? WHERE id = ?")
+        .bind(next_version)
+        .bind(&snapshot_id)
+        .execute(&mut *tx)
+        .await?;
 
     tx.commit().await?;
 
@@ -1113,7 +1195,8 @@ pub async fn restore_snapshot(
         )
         .game(&shop, &object_id)
         .detail(serde_json::json!({
-            "snapshotId": id,
+            "snapshotId": snapshot_id,
+            "restoredFrom": id,
             "version": next_version,
             "fileCount": file_count,
         }))
@@ -1122,7 +1205,7 @@ pub async fn restore_snapshot(
     .await;
 
     Ok(Json(CommitSnapshotResponse {
-        snapshot_id: id,
+        snapshot_id,
         version: next_version,
         file_count,
         total_size_bytes: total_size,
@@ -1714,6 +1797,13 @@ mod tests {
         .expect("the commit");
     }
 
+    async fn snapshot_count(server: &TestServer) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM cloud_save_snapshots")
+            .fetch_one(&server.state.pool)
+            .await
+            .expect("the snapshots")
+    }
+
     async fn status_of(server: &TestServer, id: &str) -> Option<String> {
         sqlx::query_scalar("SELECT status FROM cloud_save_snapshots WHERE id = ?")
             .bind(id)
@@ -1729,11 +1819,13 @@ mod tests {
 
         commit_the_pending_snapshot(&server).await;
 
+        /* The new version took over the game's id; nothing else is left. */
         assert_eq!(
-            status_of(&server, "new").await.as_deref(),
+            status_of(&server, "old").await.as_deref(),
             Some("committed")
         );
-        assert_eq!(status_of(&server, "old").await, None);
+        assert_eq!(status_of(&server, "new").await, None);
+        assert_eq!(snapshot_count(&server).await, 1);
         assert_eq!(
             storage::used_bytes(&server.state, "alice").await.unwrap(),
             200
@@ -1764,14 +1856,14 @@ mod tests {
 
         commit_the_pending_snapshot(&server).await;
 
-        assert_eq!(
-            status_of(&server, "new").await.as_deref(),
-            Some("committed")
-        );
+        /* The game's id passes to the new version; the replaced one is kept
+        under an id of its own. */
         assert_eq!(
             status_of(&server, "old").await.as_deref(),
-            Some("superseded")
+            Some("committed")
         );
+        assert_eq!(status_of(&server, "new").await, None);
+        assert_eq!(snapshot_count(&server).await, 2);
         assert_eq!(
             storage::used_bytes(&server.state, "alice").await.unwrap(),
             300
@@ -1790,7 +1882,8 @@ mod tests {
         .expect("the listing");
 
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, "new");
+        assert_eq!(listed[0].id, "old");
+        assert_eq!(listed[0].version, 2);
     }
 
     /// Switching deletion back on clears the versions it kept, on the game's
@@ -2272,6 +2365,210 @@ mod tests {
 
     /// The launcher prepares again only when a failed commit carries one of
     /// these codes — after the pending sweep, or when a blob never arrived.
+    // -----------------------------------------------------------------------
+    // A game's snapshot id is stable across versions (launcher 5.0)
+    // -----------------------------------------------------------------------
+
+    /// Prepares from `base_version`, lands the one 3-byte blob, and commits.
+    async fn commit_version(
+        server: &TestServer,
+        base_version: i64,
+        hash: &str,
+    ) -> ApiResult<CommitSnapshotResponse> {
+        let prepared = prepare_snapshot(
+            State(server.state.clone()),
+            server.user("alice"),
+            Json(PrepareSnapshotRequest {
+                base_version,
+                snapshot_hash: hash.to_string(),
+                ..an_epic_save(hash)
+            }),
+        )
+        .await?
+        .0;
+
+        let path =
+            storage::storage_path(&server.state, &storage::cloud_save_blob_key("alice", hash));
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("the blob dir");
+        std::fs::write(&path, b"abc").expect("the blob");
+
+        commit_snapshot(
+            State(server.state.clone()),
+            server.user("alice"),
+            Json(CommitSnapshotRequest {
+                pending_snapshot_id: prepared.pending_snapshot_id,
+            }),
+        )
+        .await
+        .map(|response| response.0)
+    }
+
+    /// The launcher (4.x and 5.x alike) uploads every version after the first
+    /// with the active snapshot's id as the one it expects back, and throws the
+    /// commit away as "inconsistent" when the id changed. So the current
+    /// version of a game keeps one id for its whole life.
+    #[tokio::test]
+    async fn a_new_version_keeps_the_games_snapshot_id() {
+        let server = TestServer::start().await;
+
+        let first = commit_version(&server, 0, &"1".repeat(64))
+            .await
+            .expect("v1");
+        let second = commit_version(&server, 1, &"2".repeat(64))
+            .await
+            .expect("v2");
+        let third = commit_version(&server, 2, &"3".repeat(64))
+            .await
+            .expect("v3");
+
+        assert_eq!(second.version, 2);
+        assert_eq!(third.version, 3);
+        assert_eq!(second.snapshot_id, first.snapshot_id);
+        assert_eq!(third.snapshot_id, first.snapshot_id);
+
+        let listed = listed(&server, the_epic_game()).await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, first.snapshot_id);
+        assert_eq!(listed[0].version, 3);
+
+        let manifest = restore_manifest(
+            State(server.state.clone()),
+            server.user("alice"),
+            Query(SnapshotQuery {
+                snapshot_id: first.snapshot_id.clone(),
+            }),
+        )
+        .await
+        .expect("the manifest")
+        .0;
+        assert_eq!(manifest.snapshot.version, 3);
+        assert_eq!(manifest.files.len(), 1);
+        assert_eq!(manifest.files[0].hash, "3".repeat(64));
+    }
+
+    /// With deletion off, the replaced version is kept under an id of its own
+    /// and can be restored; the game's id still does not move.
+    #[tokio::test]
+    async fn a_kept_version_moves_aside_and_restores_under_the_games_id() {
+        let server = TestServer::start().await;
+        server
+            .limits(
+                "alice",
+                Overrides {
+                    auto_delete_saves: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await;
+
+        let first = commit_version(&server, 0, &"1".repeat(64))
+            .await
+            .expect("v1");
+        let second = commit_version(&server, 1, &"2".repeat(64))
+            .await
+            .expect("v2");
+        assert_eq!(second.snapshot_id, first.snapshot_id);
+
+        let kept: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT id, version FROM cloud_save_snapshots
+             WHERE user_id = 'alice' AND status = 'superseded'",
+        )
+        .fetch_all(&server.state.pool)
+        .await
+        .expect("the kept versions");
+        assert_eq!(kept.len(), 1);
+        assert_ne!(kept[0].0, first.snapshot_id);
+        assert_eq!(kept[0].1, 1);
+        let kept_files: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cloud_save_snapshot_files WHERE snapshot_id = ?",
+        )
+        .bind(&kept[0].0)
+        .fetch_one(&server.state.pool)
+        .await
+        .expect("the kept manifest");
+        assert_eq!(kept_files, 1);
+
+        let restored = restore_snapshot(
+            State(server.state.clone()),
+            server.user("alice"),
+            Path(kept[0].0.clone()),
+        )
+        .await
+        .expect("the restore")
+        .0;
+        assert_eq!(restored.snapshot_id, first.snapshot_id);
+        assert_eq!(restored.version, 3);
+
+        let manifest = restore_manifest(
+            State(server.state.clone()),
+            server.user("alice"),
+            Query(SnapshotQuery {
+                snapshot_id: first.snapshot_id.clone(),
+            }),
+        )
+        .await
+        .expect("the manifest")
+        .0;
+        assert_eq!(manifest.files[0].hash, "1".repeat(64));
+    }
+
+    /// Two machines prepared from the same version: the second commit would
+    /// silently replace the first, so it is refused and the launcher syncs again.
+    #[tokio::test]
+    async fn a_commit_from_a_stale_base_is_refused() {
+        let server = TestServer::start().await;
+        commit_version(&server, 0, &"1".repeat(64))
+            .await
+            .expect("v1");
+
+        let mut pending = Vec::new();
+        for hash in ["2".repeat(64), "3".repeat(64)] {
+            let prepared = prepare_snapshot(
+                State(server.state.clone()),
+                server.user("alice"),
+                Json(PrepareSnapshotRequest {
+                    base_version: 1,
+                    snapshot_hash: hash.clone(),
+                    ..an_epic_save(&hash)
+                }),
+            )
+            .await
+            .expect("both machines prepare from v1")
+            .0;
+            let path =
+                storage::storage_path(&server.state, &storage::cloud_save_blob_key("alice", &hash));
+            std::fs::write(&path, b"abc").expect("the blob");
+            pending.push(prepared.pending_snapshot_id);
+        }
+
+        for (index, id) in pending.into_iter().enumerate() {
+            let result = commit_snapshot(
+                State(server.state.clone()),
+                server.user("alice"),
+                Json(CommitSnapshotRequest {
+                    pending_snapshot_id: id,
+                }),
+            )
+            .await;
+            if index == 0 {
+                assert_eq!(result.expect("the first commit").0.version, 2);
+            } else {
+                let Err(error) = result else {
+                    panic!("the stale commit must be refused");
+                };
+                assert_eq!(error.status, StatusCode::CONFLICT);
+                assert_eq!(
+                    error.extra.expect("a code")["code"],
+                    "game/cloud-save-snapshot-conflict"
+                );
+            }
+        }
+
+        let listed = listed(&server, the_epic_game()).await;
+        assert_eq!(listed[0].version, 2);
+        assert_eq!(listed[0].aggregate_hash, "2".repeat(64));
+    }
+
     #[tokio::test]
     async fn a_failed_commit_tells_the_launcher_to_prepare_again() {
         let server = TestServer::start().await;
