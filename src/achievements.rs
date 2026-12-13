@@ -147,6 +147,22 @@ pub async fn sync(
     .execute(&state.pool)
     .await?;
 
+    /* Launcher 5.x sends neither shop nor objectId until the fork's patch
+    adds them, so a game's first souvenirs can be stored without them; they
+    are listed by shop, so repair them as soon as the game's key is known. */
+    if let (Some(shop), Some(object_id)) = (&shop, &object_id) {
+        sqlx::query(
+            "UPDATE souvenirs SET shop = ?, object_id = ?
+             WHERE user_id = ? AND remote_game_id = ? AND (shop IS NULL OR object_id IS NULL)",
+        )
+        .bind(shop)
+        .bind(object_id)
+        .bind(&user.0.id)
+        .bind(&payload.id)
+        .execute(&state.pool)
+        .await?;
+    }
+
     let souvenirs = crate::souvenirs::claim_from_sync(
         &state,
         &user.0.id,
@@ -729,5 +745,45 @@ mod tests {
         let achievements = vec![json!({ "name": "LOCKED" })];
 
         assert!(recent_game("steam".into(), "440".into(), &achievements).is_none());
+    }
+
+    /// A souvenir that arrived before its game's shop was known (launcher 5.x
+    /// leaves it out) is repaired by the next sync that carries it.
+    #[tokio::test]
+    async fn a_souvenir_stored_without_its_game_is_repaired_later() {
+        let server = TestServer::start().await;
+        sqlx::query(
+            "INSERT INTO souvenirs
+               (id, user_id, client_id, remote_game_id, image_key, status,
+                achievement_names, captured_at, created_at, updated_at)
+             VALUES ('s1', 'alice', 'c1', 'remote-1', 'images/souvenirs/alice/x.jpg',
+                     'ready', '[]', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        )
+        .execute(&server.state.pool)
+        .await
+        .expect("a souvenir with no game");
+
+        sync(
+            State(server.state.clone()),
+            server.user("alice"),
+            Json(SyncAchievements {
+                id: "remote-1".to_string(),
+                object_id: Some("440".to_string()),
+                shop: Some("steam".to_string()),
+                has_active_steam_import: None,
+                achievements: vec![json!({ "name": "A", "unlockTime": 1 })],
+                souvenirs: vec![],
+            }),
+        )
+        .await
+        .expect("the sync");
+
+        let (shop, object_id): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT shop, object_id FROM souvenirs WHERE id = 's1'")
+                .fetch_one(&server.state.pool)
+                .await
+                .expect("the souvenir");
+        assert_eq!(shop.as_deref(), Some("steam"));
+        assert_eq!(object_id.as_deref(), Some("440"));
     }
 }
