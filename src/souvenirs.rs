@@ -490,10 +490,14 @@ pub struct ListQuery {
     pub take: Option<i64>,
     pub skip: Option<i64>,
     pub sort_by: Option<String>,
+    /// The catalogue language for display names (launcher 5.x sends it).
+    pub language: Option<String>,
 }
 
-/// Only `name` and `unlock_time` are ever known here; the launcher joins the
-/// public catalogue for the display name, icon and points.
+/// Only `name` and `unlock_time` are known here. Launcher 4.x joined the
+/// public catalogue itself; 5.x shows what it is given, so the display name,
+/// description, icon and points are filled in from the official catalogue
+/// (fetched with the viewer's token, cached) when it can be reached.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProfileSouvenirAchievement {
@@ -505,6 +509,41 @@ struct ProfileSouvenirAchievement {
     points: Option<i64>,
     is_rare: Option<bool>,
     is_platinum: bool,
+}
+
+/// One captured achievement, with what the catalogue knows about it. Names
+/// are stored upper-cased and matched case-insensitively, as the launcher
+/// does; without a catalogue entry the name stands in for the display name.
+fn catalogue_achievement(
+    name: String,
+    unlock_time: i64,
+    catalogue: &[Value],
+) -> ProfileSouvenirAchievement {
+    let definition = catalogue.iter().find(|definition| {
+        definition
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(&name))
+    });
+    let text = |key: &str| {
+        definition
+            .and_then(|definition| definition.get(key))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    ProfileSouvenirAchievement {
+        display_name: text("displayName").unwrap_or_else(|| name.clone()),
+        description: text("description").unwrap_or_default(),
+        achievement_icon: text("icon"),
+        points: definition
+            .and_then(|definition| definition.get("points"))
+            .and_then(Value::as_i64),
+        is_rare: None,
+        is_platinum: false,
+        unlock_time,
+        name,
+    }
 }
 
 #[derive(Serialize)]
@@ -551,6 +590,7 @@ pub async fn list_for_user(
     Path(user_id): Path<String>,
     Query(query): Query<ListQuery>,
     RawQuery(raw): RawQuery,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<Json<Value>> {
     let is_owner = viewer.0.id == user_id;
 
@@ -635,6 +675,18 @@ pub async fn list_for_user(
     let unlock_times = unlock_times_for(&state, &user_id, &rows).await?;
     let mut items = Vec::with_capacity(rows.len());
 
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default()
+        .to_string();
+    let language = query.language.clone().unwrap_or_else(|| "en".to_string());
+    let mut catalogues: HashMap<(String, String), Vec<Value>> = HashMap::new();
+    /* A lookup that comes back empty is not cached and may have waited out
+    the client timeout; one per page is enough, so later games go without. */
+    let mut catalogue_unavailable = false;
+
     for row in &rows {
         let shop: Option<String> = row.get("shop");
         let object_id: Option<String> = row.get("object_id");
@@ -656,6 +708,22 @@ pub async fn list_for_user(
             .or_else(|| names.first().cloned())
             .unwrap_or_default();
 
+        let catalogue: &[Value] = match (shop.as_deref(), object_id.as_deref()) {
+            (Some(shop), Some(object_id)) => {
+                let key = (shop.to_string(), object_id.to_string());
+                if !catalogues.contains_key(&key) && !catalogue_unavailable {
+                    let fetched = crate::combined_achievements::definitions(
+                        &state, &token, shop, object_id, &language,
+                    )
+                    .await;
+                    catalogue_unavailable = fetched.is_empty();
+                    catalogues.insert(key.clone(), fetched);
+                }
+                catalogues.get(&key).map(Vec::as_slice).unwrap_or_default()
+            }
+            _ => &[],
+        };
+
         items.push(ProfileSouvenir {
             id: row.get("id"),
             image_url: Some(public_url(&state, &row.get::<String, _>("image_key"))),
@@ -663,17 +731,11 @@ pub async fn list_for_user(
             primary_achievement_name: primary,
             achievements: names
                 .into_iter()
-                .map(|name| ProfileSouvenirAchievement {
-                    unlock_time: times
+                .map(|name| {
+                    let unlock_time = times
                         .and_then(|times| times.get(&name).copied())
-                        .unwrap_or(captured_at),
-                    display_name: name.clone(),
-                    name,
-                    description: String::new(),
-                    achievement_icon: None,
-                    points: None,
-                    is_rare: None,
-                    is_platinum: false,
+                        .unwrap_or(captured_at);
+                    catalogue_achievement(name, unlock_time, catalogue)
                 })
                 .collect(),
             visibility: row.get("visibility"),
@@ -1158,6 +1220,36 @@ pub async fn sweep_abandoned(state: &AppState, cutoff: &str) -> ApiResult<usize>
 
 #[cfg(test)]
 mod tests {
+
+    /// Launcher 5.x shows a souvenir's achievements as the server sends them,
+    /// so the catalogue's name, text, icon and points go out with each one.
+    #[test]
+    fn a_captured_achievement_takes_the_catalogues_details() {
+        let catalogue = vec![json!({
+            "name": "first_blood",
+            "displayName": "First Blood",
+            "description": "Win once",
+            "icon": "https://cdn.example/fb.jpg",
+            "points": 15,
+        })];
+
+        let known = catalogue_achievement("FIRST_BLOOD".to_string(), 7, &catalogue);
+        assert_eq!(known.display_name, "First Blood");
+        assert_eq!(known.description, "Win once");
+        assert_eq!(
+            known.achievement_icon.as_deref(),
+            Some("https://cdn.example/fb.jpg")
+        );
+        assert_eq!(known.points, Some(15));
+        assert_eq!(known.unlock_time, 7);
+        assert_eq!(known.name, "FIRST_BLOOD");
+
+        let unknown = catalogue_achievement("SECRET".to_string(), 9, &catalogue);
+        assert_eq!(unknown.display_name, "SECRET");
+        assert_eq!(unknown.description, "");
+        assert_eq!(unknown.achievement_icon, None);
+        assert_eq!(unknown.points, None);
+    }
     use super::*;
 
     /// A full account gets the code the launcher reads as "file the

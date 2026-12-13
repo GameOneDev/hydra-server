@@ -236,7 +236,7 @@ pub async fn combined(
 
 /// A game's achievement definitions from the official catalogue, cached.
 /// Empty when the catalogue has none or can't be reached.
-async fn definitions(
+pub(crate) async fn definitions(
     state: &AppState,
     token: &str,
     shop: &str,
