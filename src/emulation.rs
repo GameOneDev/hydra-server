@@ -34,7 +34,9 @@ pub struct EmulationCloudSave {
     pub save_kind: String,
     pub save_identity: String,
     pub artifact_length_in_bytes: i64,
-    pub file_name: Option<String>,
+    /// Always a string: launcher 5.x reads it as one and drops a save whose
+    /// `fileName` is null (an upload that landed before its commit has none).
+    pub file_name: String,
     pub hostname: Option<String>,
     pub local_last_modified_at: Option<String>,
     pub label: Option<String>,
@@ -54,7 +56,9 @@ fn save_from_row(row: &sqlx::sqlite::SqliteRow) -> EmulationCloudSave {
         save_kind: row.get("save_kind"),
         save_identity: row.get("save_identity"),
         artifact_length_in_bytes: row.get("artifact_length_in_bytes"),
-        file_name: row.get("file_name"),
+        file_name: row
+            .get::<Option<String>, _>("file_name")
+            .unwrap_or_default(),
         hostname: row.get("hostname"),
         local_last_modified_at: row.get("local_last_modified_at"),
         label: row.get("label"),
@@ -212,8 +216,8 @@ pub struct CommitSave {
     #[serde(default)]
     pub label: Option<String>,
     /* Launcher 4.1.3+ describes non-memory-card saves (PSP savedata, Dolphin
-       GCI/Wii data.bin) here, and needs it back to restore them. It arrives on
-       the commit, not a follow-up PUT, so dropping it loses the save. */
+    GCI/Wii data.bin) here, and needs it back to restore them. It arrives on
+    the commit, not a follow-up PUT, so dropping it loses the save. */
     #[serde(default)]
     pub metadata: Option<Value>,
 }
@@ -440,6 +444,44 @@ mod tests {
         let path = storage::storage_path(&server.state, &save_key("old"));
         std::fs::create_dir_all(path.parent().expect("a parent")).expect("the storage dir");
         std::fs::write(&path, [7u8; 64]).expect("the older save's bytes");
+    }
+
+    /// An upload whose bytes landed but whose commit never came has no file
+    /// name yet; launcher 5.x cannot read a null one, so it goes out empty.
+    #[test]
+    fn a_save_without_a_file_name_serializes_an_empty_string() {
+        let save = EmulationCloudSave {
+            id: "id".into(),
+            platform: "ps2".into(),
+            emulator: "pcsx2".into(),
+            save_kind: "game_save".into(),
+            save_identity: "slot-1".into(),
+            artifact_length_in_bytes: 64,
+            file_name: String::new(),
+            hostname: None,
+            local_last_modified_at: None,
+            label: None,
+            metadata: None,
+            shop: None,
+            object_id: None,
+            last_uploaded_at: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        };
+        assert_eq!(serde_json::to_value(&save).unwrap()["fileName"], "");
+    }
+
+    #[tokio::test]
+    async fn an_uncommitted_upload_lists_with_an_empty_file_name() {
+        let server = TestServer::start().await;
+        slot(&server).await;
+
+        let row = sqlx::query("SELECT * FROM emulation_saves WHERE id = 'old'")
+            .fetch_one(&server.state.pool)
+            .await
+            .expect("the uploaded save");
+        let value = serde_json::to_value(save_from_row(&row)).expect("json");
+        assert_eq!(value["fileName"], "");
     }
 
     async fn commit_new(server: &TestServer) {
