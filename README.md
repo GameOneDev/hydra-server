@@ -695,9 +695,9 @@ and banner calls are all unchanged.
 
 ### Launcher 5.0 (the Rust rewrite)
 
-Upstream rewrote the launcher in Rust for 5.0. The fork's self-hosted layer is
-being ported onto it; until a fork 5.x release is out, stay on fork launcher
-4.4.x. **Deploy this server version before anyone moves to a fork 5.x
+Upstream rewrote the launcher in Rust for 5.0. The fork's self-hosted layer
+has been ported onto it, with the same features as 4.4.x (save sharing
+dropped); until a fork 5.x release is out, stay on fork launcher 4.4.x. **Deploy this server version before anyone moves to a fork 5.x
 build.** Everything below also applies to 4.x launchers, which keep working.
 
 What changed on this side for 5.x:
@@ -722,6 +722,10 @@ What changed on this side for 5.x:
   carries the key repairs it. The profile list fills each achievement's
   display name, description, icon and points from the official catalogue,
   which 5.x no longer joins itself.
+- **Achievement reset** takes `?removeSouvenirs=true|false`: fork 5.x
+  asks whether the game's souvenirs go too (ticked by default) and sends
+  the game's `shop`/`objectId`, so souvenirs stored without a remote id are
+  found. Without the parameter souvenirs stay, as for 4.x launchers.
 
 The rest of the endpoint set and every wire format are unchanged. Of what
 5.x adds, cloud gifts, save statistics, RetroAchievements sync, the
