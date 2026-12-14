@@ -421,6 +421,10 @@ pub struct ResetQuery {
     /// launcher, or 5.x with the box unticked) keeps them.
     #[serde(default)]
     pub remove_souvenirs: bool,
+    /// The game's keys (5.x sends them): its souvenirs stored without a
+    /// remote id are found by them even when its achievement row is gone.
+    pub shop: Option<String>,
+    pub object_id: Option<String>,
 }
 
 /// DELETE /profile/games/achievements/{remoteGameId} — achievement reset.
@@ -450,6 +454,8 @@ pub async fn reset(
 
     if query.remove_souvenirs {
         let (shop, object_id) = game.unwrap_or_default();
+        let shop = shop.or(query.shop);
+        let object_id = object_id.or(query.object_id);
         crate::souvenirs::delete_for_game(
             &state,
             &user.0.id,
@@ -887,8 +893,8 @@ mod tests {
         reset("?removeSouvenirs=false").await;
         assert_eq!(souvenir_ids(&server).await, ["s1", "s2", "s3"]);
 
-        sync_game(&client, &base, "440", "steam", false, 1).await;
-        reset("?removeSouvenirs=true").await;
+        // the row is gone already: the query's keys find s2
+        reset("?removeSouvenirs=true&shop=steam&objectId=440").await;
         assert_eq!(souvenir_ids(&server).await, ["s3"]);
         let stored = |id: &str| {
             crate::storage::storage_path(&server.state, &format!("images/souvenirs/alice/{id}.jpg"))

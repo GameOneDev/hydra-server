@@ -415,7 +415,9 @@ Implements the endpoints the launcher routes to a self-hosted cloud server:
   unlock wins), `DELETE /profile/games/achievements/{remoteGameId}`, which
   also deletes the game's souvenirs and their pictures with
   `?removeSouvenirs=true` (launcher 5's reset asks, ticked by default;
-  without the parameter they stay, as for 4.x launchers). The
+  without the parameter they stay, as for 4.x launchers; launcher 5 also
+  sends the game's `shop` and `objectId`, so souvenirs stored before the
+  game had a remote id are found even when its achievement row is gone). The
   launcher also sends `hasActiveSteamImport` per game, which is the only way
   this server can tell what its Steam integration brought in; a payload
   without it leaves the stored value alone
