@@ -696,8 +696,10 @@ and banner calls are all unchanged.
 ### Launcher 5.0 (the Rust rewrite)
 
 Upstream rewrote the launcher in Rust for 5.0. The fork's self-hosted layer
-has been ported onto it, with the same features as 4.4.x (save sharing
-dropped); until a fork 5.x release is out, stay on fork launcher 4.4.x. **Deploy this server version before anyone moves to a fork 5.x
+has been ported onto it, with the same features as 4.4.x except: no
+save sharing, no new or renamed legacy (v1) backups and no legacy
+automatic sync (5.x lists, unpins, deletes and restores the v1 backups
+kept here). Until a fork 5.x release is out, stay on fork launcher 4.4.x. **Deploy this server version before anyone moves to a fork 5.x
 build.** Everything below also applies to 4.x launchers, which keep working.
 
 What changed on this side for 5.x:
