@@ -12,11 +12,8 @@ so run it by hand when touching `src/cloud_saves.rs` or `src/storage.rs`.
 > TypeScript modules (`src/main/services/...`), which exist only up to the
 > 4.4.x launcher (fork tag v4.4.3, or a `release/v4.4.x` branch). Run them
 > against such a checkout to keep v4 launchers covered. The 5.x launcher
-> has no `src/`. Its contract is covered by `cargo test` here and by the
-> launcher's own tests (`cargo test -p hydra-core self_hosted`). A Rust
-> end-to-end harness that drives the 5.x `hydra-cloud-save` and
-> `hydra-emulators` crates against a running server is planned and not
-> written yet.
+> has no `src/`: its harness is Rust, `#[ignore]` tests that drive its own
+> crates against this server (see "Launcher 5" below).
 
 ## Running it
 
@@ -63,6 +60,25 @@ Its second half reads the admin panel's history, so start the server with
 (it uses its own game and user). It checks that an emulator save state's
 `stateMetadata` survives the round trip — needed from launcher 4.1.6, whose
 validators reject any key they don't expect on the files they read back.
+
+## Launcher 5
+
+Start the stub and the server as in steps 1 and 2, then, from the launcher
+checkout:
+
+```bash
+HYDRA_E2E_SERVER=http://127.0.0.1:8799 \
+HYDRA_E2E_OFFICIAL=http://127.0.0.1:9911 \
+cargo test -p hydra-core -p hydra-cloud-save -p hydra-emulators \
+  --test self_hosted_e2e -- --ignored --test-threads=1
+```
+
+Each test signs in as a new user (a JWT-shaped token, whose `userId` the
+stub reads), so the data directory needn't be empty. They cover a cloud
+save v2 snapshot keeping its id across commits (and refusing a stale base
+version), its restore manifest and download, an emulation save's round
+trip, download sources, and a server 401 never signing the user out. The
+launcher's setup is in `crates/hydra-core/tests/support/self_hosted_e2e.rs`.
 
 ## What it covers
 
