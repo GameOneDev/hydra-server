@@ -1160,6 +1160,64 @@ pub async fn remove(state: &AppState, user_id: &str, souvenir_id: &str) -> ApiRe
     Ok(row.get("size_in_bytes"))
 }
 
+/// Deletes `user_id`'s souvenirs of one game and their pictures, with the
+/// game's achievement reset: those stored under its remote id, and those
+/// stored before it had one under its shop and object id. Records one event
+/// when any went.
+pub async fn delete_for_game(
+    state: &AppState,
+    user_id: &str,
+    remote_game_id: &str,
+    shop: Option<&str>,
+    object_id: Option<&str>,
+) -> ApiResult<()> {
+    const GAME: &str = "user_id = ? AND (remote_game_id = ? OR (shop = ? AND object_id = ?))";
+    let rows = sqlx::query(&format!(
+        "SELECT image_key, size_in_bytes FROM souvenirs WHERE {GAME}"
+    ))
+    .bind(user_id)
+    .bind(remote_game_id)
+    .bind(shop)
+    .bind(object_id)
+    .fetch_all(&state.pool)
+    .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    sqlx::query(&format!("DELETE FROM souvenirs WHERE {GAME}"))
+        .bind(user_id)
+        .bind(remote_game_id)
+        .bind(shop)
+        .bind(object_id)
+        .execute(&state.pool)
+        .await?;
+
+    let mut freed = 0i64;
+    for row in &rows {
+        let key: String = row.get("image_key");
+        storage::delete_object(state, &key).await;
+        freed += row.get::<i64, _>("size_in_bytes");
+    }
+
+    let mut event = Event::sync(
+        "souvenir.deleted",
+        user_id,
+        format!(
+            "Deleted {} souvenir(s) with an achievement reset",
+            rows.len()
+        ),
+    )
+    .detail(json!({ "remoteGameId": remote_game_id, "count": rows.len() }))
+    .size(freed);
+    if let (Some(shop), Some(object_id)) = (shop, object_id) {
+        event = event.game(shop, object_id);
+    }
+    crate::events::record(state, event).await;
+
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Housekeeping used by the admin panel
 // ---------------------------------------------------------------------------

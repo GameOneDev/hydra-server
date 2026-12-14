@@ -414,17 +414,51 @@ pub async fn recent(
     Ok(Json(json!({ "games": resolved })))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetQuery {
+    /// The launcher's "also delete souvenirs" choice. Absent (a 4.x
+    /// launcher, or 5.x with the box unticked) keeps them.
+    #[serde(default)]
+    pub remove_souvenirs: bool,
+}
+
 /// DELETE /profile/games/achievements/{remoteGameId} — achievement reset.
+/// With `?removeSouvenirs=true` the game's souvenirs and their pictures go
+/// too.
 pub async fn reset(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(remote_game_id): Path<String>,
+    Query(query): Query<ResetQuery>,
 ) -> ApiResult<StatusCode> {
+    // the game's keys, read before its row goes: souvenirs stored before
+    // the game had a remote id are found by them
+    let game: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT shop, object_id FROM game_achievements WHERE user_id = ? AND remote_game_id = ?",
+    )
+    .bind(&user.0.id)
+    .bind(&remote_game_id)
+    .fetch_optional(&state.pool)
+    .await?;
+
     sqlx::query("DELETE FROM game_achievements WHERE user_id = ? AND remote_game_id = ?")
         .bind(&user.0.id)
         .bind(&remote_game_id)
         .execute(&state.pool)
         .await?;
+
+    if query.remove_souvenirs {
+        let (shop, object_id) = game.unwrap_or_default();
+        crate::souvenirs::delete_for_game(
+            &state,
+            &user.0.id,
+            &remote_game_id,
+            shop.as_deref(),
+            object_id.as_deref(),
+        )
+        .await?;
+    }
 
     Ok(StatusCode::OK)
 }
@@ -785,5 +819,82 @@ mod tests {
                 .expect("the souvenir");
         assert_eq!(shop.as_deref(), Some("steam"));
         assert_eq!(object_id.as_deref(), Some("440"));
+    }
+
+    async fn souvenir(server: &TestServer, id: &str, remote: Option<&str>, game: (&str, &str)) {
+        let key = format!("images/souvenirs/alice/{id}.jpg");
+        let path = crate::storage::storage_path(&server.state, &key);
+        tokio::fs::create_dir_all(path.parent().expect("a folder"))
+            .await
+            .expect("the folder");
+        tokio::fs::write(&path, b"jpeg").await.expect("the picture");
+        sqlx::query(
+            "INSERT INTO souvenirs
+               (id, user_id, client_id, remote_game_id, shop, object_id, image_key, status,
+                achievement_names, captured_at, created_at, updated_at)
+             VALUES (?, 'alice', ?, ?, ?, ?, ?, 'ready', '[]', 0,
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        )
+        .bind(id)
+        .bind(format!("client-{id}"))
+        .bind(remote)
+        .bind(game.0)
+        .bind(game.1)
+        .bind(&key)
+        .execute(&server.state.pool)
+        .await
+        .expect("a souvenir");
+    }
+
+    async fn souvenir_ids(server: &TestServer) -> Vec<String> {
+        sqlx::query_scalar("SELECT id FROM souvenirs ORDER BY id")
+            .fetch_all(&server.state.pool)
+            .await
+            .expect("the souvenirs")
+    }
+
+    /// The launcher's reset asks whether the souvenirs go too; a reset that
+    /// doesn't ask (4.x launchers) keeps them, as before.
+    #[tokio::test]
+    async fn a_reset_deletes_the_games_souvenirs_only_when_asked() {
+        let server = TestServer::start().await;
+        authorize(&server).await;
+        let base = serve(&server).await;
+        let client = client();
+        sync_game(&client, &base, "440", "steam", false, 1).await;
+        sync_game(&client, &base, "550", "steam", false, 1).await;
+        souvenir(&server, "s1", Some("remote-440"), ("steam", "440")).await;
+        // stored before the game had a remote id: found by its keys
+        souvenir(&server, "s2", None, ("steam", "440")).await;
+        souvenir(&server, "s3", Some("remote-550"), ("steam", "550")).await;
+
+        let reset = |query: &'static str| {
+            let client = client.clone();
+            let base = base.clone();
+            async move {
+                let response = client
+                    .delete(format!(
+                        "{base}/profile/games/achievements/remote-440{query}"
+                    ))
+                    .bearer_auth(TOKEN)
+                    .send()
+                    .await
+                    .expect("a response");
+                assert_eq!(response.status(), 200, "reset {query}");
+            }
+        };
+        reset("").await;
+        reset("?removeSouvenirs=false").await;
+        assert_eq!(souvenir_ids(&server).await, ["s1", "s2", "s3"]);
+
+        sync_game(&client, &base, "440", "steam", false, 1).await;
+        reset("?removeSouvenirs=true").await;
+        assert_eq!(souvenir_ids(&server).await, ["s3"]);
+        let stored = |id: &str| {
+            crate::storage::storage_path(&server.state, &format!("images/souvenirs/alice/{id}.jpg"))
+                .exists()
+        };
+        assert!(!stored("s1") && !stored("s2"));
+        assert!(stored("s3"));
     }
 }

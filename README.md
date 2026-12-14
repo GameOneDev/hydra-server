@@ -412,7 +412,10 @@ Implements the endpoints the launcher routes to a self-hosted cloud server:
   `DELETE|PUT|PATCH /profile/games/artifacts/{id}` (the launcher renames with
   PUT), `PUT …/{id}/freeze|unfreeze`
 - `PUT /profile/games/achievements` (union merge by achievement name, earliest
-  unlock wins), `DELETE /profile/games/achievements/{remoteGameId}`. The
+  unlock wins), `DELETE /profile/games/achievements/{remoteGameId}`, which
+  also deletes the game's souvenirs and their pictures with
+  `?removeSouvenirs=true` (launcher 5's reset asks, ticked by default;
+  without the parameter they stay, as for 4.x launchers). The
   launcher also sends `hasActiveSteamImport` per game, which is the only way
   this server can tell what its Steam integration brought in; a payload
   without it leaves the stored value alone
