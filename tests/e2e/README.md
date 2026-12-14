@@ -8,6 +8,16 @@ If upstream tightens `cloud-save-contract.ts`, this catches it.
 It is not part of `cargo test` — it needs a live server and a Hydra checkout —
 so run it by hand when touching `src/cloud_saves.rs` or `src/storage.rs`.
 
+> **Launcher 5 (the Rust rewrite).** These tests import the launcher's
+> TypeScript modules (`src/main/services/...`), which exist only up to the
+> 4.4.x launcher (fork tag v4.4.3, or a `release/v4.4.x` branch). Run them
+> against such a checkout to keep v4 launchers covered. The 5.x launcher
+> has no `src/`. Its contract is covered by `cargo test` here and by the
+> launcher's own tests (`cargo test -p hydra-core self_hosted`). A Rust
+> end-to-end harness that drives the 5.x `hydra-cloud-save` and
+> `hydra-emulators` crates against a running server is planned and not
+> written yet.
+
 ## Running it
 
 1. Start a stub of the official Hydra API (it only has to answer
