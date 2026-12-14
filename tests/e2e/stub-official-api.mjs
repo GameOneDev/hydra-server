@@ -40,6 +40,12 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(JSON.stringify({ id, username: id, displayName: id }));
   }
+  // A profile's souvenirs: official Hydra answers an empty page for a user
+  // with none (the launcher reads it when the server's page is empty).
+  if (req.method === "GET" && /^\/users\/[^/?]+\/souvenirs(\?|$)/.test(req.url)) {
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ items: [], hiddenReason: null }));
+  }
   res.writeHead(404).end("{}");
 });
 server.listen(9911, () => console.log("stub official api on 9911"));
