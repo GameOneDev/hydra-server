@@ -63,7 +63,9 @@ validators reject any key they don't expect on the files they read back.
 
 ## Launcher 5
 
-Start the stub and the server as in steps 1 and 2, then, from the launcher
+Start the stub and the server as in steps 1 and 2, with
+`HYDRA_AUTO_DELETE_SAVES=false` on the server (the Cloud Save Manager test
+needs the save a commit replaces to be kept), then, from the launcher
 checkout:
 
 ```bash
@@ -76,8 +78,10 @@ cargo test -p hydra-core -p hydra-cloud-save -p hydra-emulators \
 Each test signs in as a new user (a JWT-shaped token, whose `userId` the
 stub reads), so the data directory needn't be empty. They cover a cloud
 save v2 snapshot keeping its id across commits (and refusing a stale base
-version), its restore manifest and download, an emulation save's round
-trip, download sources, and a server 401 never signing the user out. The
+version), its restore manifest and download, the Cloud Save Manager
+(restoring and deleting kept versions, deleting the current save, and
+unpinning and deleting a v1 backup), an emulation save's round trip,
+download sources, and a server 401 never signing the user out. The
 launcher's setup is in `crates/hydra-core/tests/support/self_hosted_e2e.rs`.
 
 ## What it covers
