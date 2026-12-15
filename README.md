@@ -822,7 +822,7 @@ path in the error.
 ```json
 {
   "name": "hydra-server",
-  "version": "5.0.3",
+  "version": "5.0.2",
   "launcher": { "minimum": "4.4.0", "recommended": "5.0.3", "floor": "4.4.0" },
   "features": ["cloud-saves-v2", "cloud-saves-v2-epic", "cloud-saves-v2-recompilation", "souvenirs", "screenshots-hd", "launcher-5", "..."]
 }
@@ -878,7 +878,7 @@ configured `minimum` (`HYDRA_LAUNCHER_MINIMUM` or the panel), and which does
 not send `X-Hydra-Compat`, gets an English sentence there instead of `"ok"`:
 
 ```json
-{ "name": "hydra-server", "status": "Update Hydra: this server needs launcher 5.0.3 or later (you have 4.4.1)", "version": "5.0.3" }
+{ "name": "hydra-server", "status": "Update Hydra: this server needs launcher 5.0.3 or later (you have 4.4.1)", "version": "5.0.2" }
 ```
 
 Those launchers show it as a yellow "degraded" pill with the sentence in its
