@@ -824,8 +824,8 @@ symptom would be a 404 in the middle of a sync. `features` is the contract to
 match on; `version` tracks the launcher release this server targets and is for
 display and support.
 
-Launcher 5.x also depends on fixes that came in 5.0.1, advertised together
-as `launcher-5`: stable cloud-save snapshot ids and a 409 on a commit with a
+Launcher 5.x also depends on fixes this server has from 5.0.2 on, advertised
+together as `launcher-5`: stable cloud-save snapshot ids and a 409 on a commit with a
 stale base, `fileName` as `""` (never null) for an unfinished emulation save,
 download-source deletes that read `all` and `downloadSourceId`, and the
 souvenir repairs (a game key filled in, the list filled from the catalogue,
