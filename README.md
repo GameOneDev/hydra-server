@@ -101,9 +101,13 @@ subscription needed.
 | `HYDRA_BACKUP_KEEP` | `7` | Automatic backups kept before the oldest is pruned |
 | `HYDRA_EVENT_RETENTION_DAYS` | `90` | Days of history kept in the event log. How often the pruning runs is on the *Schedule* screen |
 | `HYDRA_PRESENCE_IDLE_MINUTES` | `15` | Quiet minutes after which a launcher counts as away, so its next call is logged as coming online (`0` switches these events off) |
+| `HYDRA_LAUNCHER_MINIMUM` | *(unset: `/capabilities` reports the floor, `4.4.0`, and `/health` warns no one)* | Launchers older than this are told to update: newer launchers read it from `/capabilities`, older ones see `/health` answer *"Update Hydra: this server needs launcher X or later (you have Y)"*. **For 4.x launchers (and 5.x before the version check) that notice is a failed server check: all their self-hosted features switch off and their souvenirs go to official Hydra until they update.** Can't be below the floor (it is raised to it, with a startup warning) unless `HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR` is set. See [Launcher versions](#launcher-versions) |
+| `HYDRA_LAUNCHER_RECOMMENDED` | *(unset)* | Launchers older than this are asked to update soon (a soft note). Ignored, with a startup warning, when below the minimum |
+| `HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR` | `false` | Allow `HYDRA_LAUNCHER_MINIMUM` below the floor. **Launchers older than the floor may fail silently** — cloud saves, download sources and other features. Only an explicit `true`/`1`/`yes`/`on` turns it on |
 
 `HYDRA_MAX_BYTES_PER_USER`, `HYDRA_BACKUPS_PER_GAME_LIMIT`,
-`HYDRA_AUTO_DELETE_SAVES` and `HYDRA_ALLOWED_USERS` can also be edited live from
+`HYDRA_AUTO_DELETE_SAVES`, `HYDRA_ALLOWED_USERS` and the three
+`HYDRA_LAUNCHER_*` settings can also be edited live from
 the admin panel; values saved there are stored in the database and override the
 environment until reset.
 
@@ -192,8 +196,9 @@ sends one immediately and reports the status code; a hook that fails twenty
 times in a row switches itself off.
 
 **Settings** — the default storage quota, the backups-per-game limit, whether
-the server deletes a save the launcher replaces, and the allowed-users list,
-applied immediately and persisted. Each value shows all three layers: the
+the server deletes a save the launcher replaces, the allowed-users list, and the
+minimum and recommended launcher versions (see
+[Launcher versions](#launcher-versions)), applied immediately and persisted. Each value shows all three layers: the
 environment default, whether an override is saved, and what is in force.
 
 #### Per-user limits
@@ -478,8 +483,9 @@ Implements the endpoints the launcher routes to a self-hosted cloud server:
   screenshots (see [HD screenshots](#hd-screenshots))
 - `PUT|GET /storage/{token}` — S3-style presigned upload/download URLs
   (signed, short-lived, streamed to/from disk)
-- `GET /health`
-- `GET /capabilities` — version and feature list (see below)
+- `GET /health` — always `200`; `status` is `"ok"`, or an update notice for a
+  launcher older than the minimum (see [Launcher versions](#launcher-versions))
+- `GET /capabilities` — version, launcher versions and feature list (see below)
 - `GET /metrics` — Prometheus metrics (see Monitoring)
 
 ### Cloud Save V2
@@ -814,7 +820,12 @@ path in the error.
 `GET /capabilities` (unauthenticated) reports what this build supports:
 
 ```json
-{ "name": "hydra-server", "version": "5.0.2", "features": ["cloud-saves-v2", "cloud-saves-v2-epic", "cloud-saves-v2-recompilation", "souvenirs", "screenshots-hd", "..."] }
+{
+  "name": "hydra-server",
+  "version": "5.0.3",
+  "launcher": { "minimum": "4.4.0", "recommended": "5.0.3", "floor": "4.4.0" },
+  "features": ["cloud-saves-v2", "cloud-saves-v2-epic", "cloud-saves-v2-recompilation", "souvenirs", "screenshots-hd", "launcher-5", "..."]
+}
 ```
 
 The launcher checks this before enabling a feature whose endpoints might not
@@ -832,6 +843,73 @@ souvenir repairs (a game key filled in, the list filled from the catalogue,
 `removeSouvenirs` on an achievement reset). Without `launcher-5` (a 4.4.x
 server) the launcher holds cloud saves, emulation saves, download sources and
 souvenirs back and says the server needs an update.
+
+#### Launcher versions
+
+`launcher` says which launchers this server asks to update. A client that
+doesn't know the field ignores it, and a server that doesn't send it has no
+launcher requirement.
+
+- `minimum` — launchers older than this are not served correctly by this
+  server, in the operator's judgement, and are told to update
+  (`HYDRA_LAUNCHER_MINIMUM`). With none configured it reports the floor, but
+  `/health` (below) warns no one: upgrading the server alone never cuts a
+  launcher off.
+- `recommended` — optional; launchers older than this should update soon, a
+  soft note (`HYDRA_LAUNCHER_RECOMMENDED`). Never below `minimum`, and absent,
+  not `null`, when unset.
+- `floor` — the oldest launcher this server build serves correctly, built in:
+  **4.4.0**. The fork's self-hosted launcher releases are the 4.4.x line and
+  5.x, the end-to-end harness runs against 4.4.x launchers, and every endpoint
+  and wire format a 4.4 launcher uses is still served (the 5.x work only added
+  to them). Nothing older has been checked against this build. Older fork
+  launchers (4.1.x, 4.2.0) still talk to it; the floor is a line below which
+  nothing is promised, not one below which something was removed.
+
+Versions compare as `major.minor.patch`. A leading `v` is allowed and a
+pre-release or build suffix is ignored (`5.0.3-beta.1` counts as `5.0.3`);
+anything that doesn't parse is "unknown" and is never warned about or blocked.
+The values follow the admin panel live, without a restart.
+
+**Older launchers.** Launchers that predate this object (every 4.x, and 5.x
+builds before the version check) only show `/health`'s `status`. So a request
+whose `User-Agent` is `Hydra Launcher v<version>` with a version below a
+configured `minimum` (`HYDRA_LAUNCHER_MINIMUM` or the panel), and which does
+not send `X-Hydra-Compat`, gets an English sentence there instead of `"ok"`:
+
+```json
+{ "name": "hydra-server", "status": "Update Hydra: this server needs launcher 5.0.3 or later (you have 4.4.1)", "version": "5.0.3" }
+```
+
+Those launchers show it as a yellow "degraded" pill with the sentence in its
+tooltip. The response is still `200`, but **it is not a soft note for them:
+it cuts them off.** Every fork 4.x release (4.1.x, 4.2.0, 4.4.0–4.4.3) treats
+any `status` other than `"ok"` as a failed probe and drops the server's
+capabilities, so every self-hosted feature gated on them — cloud saves, hidden
+games, achievements, HD screenshots and the rest — switches off, and souvenir
+uploads and profile souvenir lists go to official Hydra instead of this server.
+5.x launchers before the version check do the same after a restart (they only
+keep features this server already gave them in that run). It lasts until they
+update. Raise the minimum only once your members can update; the panel repeats
+this warning next to the field.
+Launchers that read `launcher` send `X-Hydra-Compat: 1` and always get `"ok"`,
+as do monitors, curl and anything else without the launcher's `User-Agent`.
+
+**The floor and its override.** The minimum can't be set below the floor from
+the panel: saving it is refused with the reason. *Allow launchers below the
+server's floor* (`HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR` in the environment) lifts
+that, at a cost: launchers older than the floor are no longer told to update,
+and **may fail silently** — cloud saves, download sources and other features.
+While the minimum sits below the floor, the Settings screen shows a red
+*Floor overridden* line, the server logs a warning at startup, and the change is
+recorded in the history as `admin.launcher.floor_overridden` (a warning, so
+webhooks see it; `admin.launcher.floor_restored` when it ends). *Reset to
+environment* clears a panel override; an override set in the environment
+(`HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR` with a low `HYDRA_LAUNCHER_MINIMUM`) stays
+until the server restarts without those variables, and the red line says so.
+The panel stores only the launcher values you change, so saving another
+setting never copies the environment's launcher values into overrides. A `HYDRA_LAUNCHER_MINIMUM` below the floor
+without the override variable is raised to the floor, with a startup warning.
 
 ## Releasing
 

@@ -38,7 +38,8 @@ mod testing;
 mod triggers;
 mod webhooks;
 
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::HeaderMap;
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use config::Config;
@@ -104,6 +105,16 @@ async fn main() {
     let public_url = config.public_url.clone();
 
     let runtime_settings = settings::load(&pool, &config).await;
+
+    if runtime_settings.launcher.floor_overridden() {
+        tracing::warn!(
+            "launcher floor overridden: the minimum launcher is {}, below the {} this server \
+             serves correctly. Older launchers are not told to update and may fail silently \
+             (cloud saves, download sources and other features)",
+            runtime_settings.launcher.minimum,
+            launcher::FLOOR
+        );
+    }
 
     let app_state = AppState {
         pool,
@@ -183,9 +194,9 @@ fn router(_state: AppState) -> Router<AppState> {
             get(artifacts::list).post(artifacts::create),
         )
         /* Renaming a backup answers to both methods on purpose: the launcher
-           sends PUT (upstream's own call, which the official API answers), and
-           PATCH is what the route was first written for. Serving only one of
-           them turns a rename into a 405. */
+        sends PUT (upstream's own call, which the official API answers), and
+        PATCH is what the route was first written for. Serving only one of
+        them turns a rename into a 405. */
         .route(
             "/profile/games/artifacts/{id}",
             delete(artifacts::delete)
@@ -386,9 +397,23 @@ fn router(_state: AppState) -> Router<AppState> {
         .layer(TraceLayer::new_for_http())
 }
 
-async fn health() -> Json<serde_json::Value> {
+/// Always `200`. `status` is "ok", except for a launcher older than a
+/// configured minimum that predates the `launcher` object in `/capabilities`:
+/// it shows `status` in its server pill, so that is where it is told to
+/// update. Those launchers also treat it as a failed probe and switch their
+/// self-hosted features off; see [`launcher::Policy::health_warning`].
+async fn health(State(state): State<AppState>, headers: HeaderMap) -> Json<serde_json::Value> {
+    let policy = state.settings.read().await.launcher;
+    health_body(&policy, &headers)
+}
+
+fn health_body(policy: &launcher::Policy, headers: &HeaderMap) -> Json<serde_json::Value> {
+    let status = policy
+        .health_warning(headers)
+        .unwrap_or_else(|| "ok".to_string());
+
     Json(json!({
-        "status": "ok",
+        "status": status,
         "name": "hydra-server",
         "version": env!("CARGO_PKG_VERSION"),
     }))
@@ -405,10 +430,20 @@ async fn health() -> Json<serde_json::Value> {
 ///
 /// Unauthenticated on purpose: the launcher needs it before it has decided
 /// whether the server is usable at all, and it discloses nothing user-specific.
-async fn capabilities() -> Json<serde_json::Value> {
+///
+/// `launcher` says which launchers this server asks to update (`minimum`, an
+/// optional `recommended`) and the oldest this build serves correctly
+/// (`floor`). It follows the admin panel live.
+async fn capabilities(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let policy = state.settings.read().await.launcher;
+    capabilities_body(&policy)
+}
+
+fn capabilities_body(policy: &launcher::Policy) -> Json<serde_json::Value> {
     Json(json!({
         "name": "hydra-server",
         "version": env!("CARGO_PKG_VERSION"),
+        "launcher": policy.capabilities(),
         "features": [
             "cloud-saves-v2",
             "cloud-saves-v2-epic",
@@ -445,9 +480,39 @@ const LAUNCHER_5: &str = "launcher-5";
 
 #[cfg(test)]
 mod capabilities_tests {
-    #[tokio::test]
-    async fn the_launcher_5_contract_is_advertised() {
-        let body = super::capabilities().await.0;
+    use crate::launcher::{Policy, Version, FLOOR};
+    use axum::http::{header::USER_AGENT, HeaderMap};
+
+    fn policy() -> Policy {
+        Policy {
+            minimum: Version(5, 0, 3),
+            minimum_set: true,
+            recommended: Some(Version(5, 1, 0)),
+            allow_below_floor: false,
+        }
+    }
+
+    #[test]
+    fn the_launcher_versions_are_advertised() {
+        let body = super::capabilities_body(&policy()).0;
+        assert_eq!(body["launcher"]["minimum"], "5.0.3");
+        assert_eq!(body["launcher"]["recommended"], "5.1.0");
+        assert_eq!(body["launcher"]["floor"], FLOOR.to_string());
+    }
+
+    #[test]
+    fn health_tells_an_old_launcher_to_update() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(super::health_body(&policy(), &headers).0["status"], "ok");
+
+        headers.insert(USER_AGENT, "Hydra Launcher v4.4.1".parse().unwrap());
+        let status = super::health_body(&policy(), &headers).0["status"].clone();
+        assert!(status.as_str().unwrap().contains("5.0.3 or later"));
+    }
+
+    #[test]
+    fn the_launcher_5_contract_is_advertised() {
+        let body = super::capabilities_body(&policy()).0;
         let features: Vec<&str> = body["features"]
             .as_array()
             .unwrap()
