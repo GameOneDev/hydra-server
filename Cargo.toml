@@ -1,6 +1,6 @@
 [package]
 name = "hydra-server"
-version = "5.0.1"
+version = "5.0.2"
 edition = "2021"
 description = "Self-hosted Hydra Cloud server for the Hydra launcher"
 license = "MIT"

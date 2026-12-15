@@ -814,7 +814,7 @@ path in the error.
 `GET /capabilities` (unauthenticated) reports what this build supports:
 
 ```json
-{ "name": "hydra-server", "version": "5.0.1", "features": ["cloud-saves-v2", "cloud-saves-v2-epic", "cloud-saves-v2-recompilation", "souvenirs", "screenshots-hd", "..."] }
+{ "name": "hydra-server", "version": "5.0.2", "features": ["cloud-saves-v2", "cloud-saves-v2-epic", "cloud-saves-v2-recompilation", "souvenirs", "screenshots-hd", "..."] }
 ```
 
 The launcher checks this before enabling a feature whose endpoints might not
@@ -823,6 +823,20 @@ routed to whichever cloud server is configured, and without this the only
 symptom would be a 404 in the middle of a sync. `features` is the contract to
 match on; `version` tracks the launcher release this server targets and is for
 display and support.
+
+Launcher 5.x also needs a few fixes behind the base features, and holds a
+feature back (with "update your server" in its settings) from a server that
+doesn't name the fix:
+
+| Feature | 5.x name | What it means |
+| --- | --- | --- |
+| `cloud-saves-v2` | `cloud-saves-v2-stable-ids` | the snapshot id stays stable across versions; a commit on a stale base answers 409 |
+| `emulation-saves` | `emulation-saves-file-names` | an unfinished upload lists `fileName` as `""`, never null |
+| `download-sources` | `download-sources-deletes` | deletes read `all` and `downloadSourceId` |
+| `souvenirs` | `souvenirs-launcher-5` | souvenirs synced without a game key are repaired, the list is filled from the catalogue, a reset takes `removeSouvenirs` |
+
+A 4.4.x server lacks all four, so launcher 5.x uses none of those features
+with it until it is updated.
 
 ## Releasing
 
