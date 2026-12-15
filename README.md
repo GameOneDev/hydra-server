@@ -824,19 +824,14 @@ symptom would be a 404 in the middle of a sync. `features` is the contract to
 match on; `version` tracks the launcher release this server targets and is for
 display and support.
 
-Launcher 5.x also needs a few fixes behind the base features, and holds a
-feature back (with "update your server" in its settings) from a server that
-doesn't name the fix:
-
-| Feature | 5.x name | What it means |
-| --- | --- | --- |
-| `cloud-saves-v2` | `cloud-saves-v2-stable-ids` | the snapshot id stays stable across versions; a commit on a stale base answers 409 |
-| `emulation-saves` | `emulation-saves-file-names` | an unfinished upload lists `fileName` as `""`, never null |
-| `download-sources` | `download-sources-deletes` | deletes read `all` and `downloadSourceId` |
-| `souvenirs` | `souvenirs-launcher-5` | souvenirs synced without a game key are repaired, the list is filled from the catalogue, a reset takes `removeSouvenirs` |
-
-A 4.4.x server lacks all four, so launcher 5.x uses none of those features
-with it until it is updated.
+Launcher 5.x also depends on fixes that came in 5.0.1, advertised together
+as `launcher-5`: stable cloud-save snapshot ids and a 409 on a commit with a
+stale base, `fileName` as `""` (never null) for an unfinished emulation save,
+download-source deletes that read `all` and `downloadSourceId`, and the
+souvenir repairs (a game key filled in, the list filled from the catalogue,
+`removeSouvenirs` on an achievement reset). Without `launcher-5` (a 4.4.x
+server) the launcher holds cloud saves, emulation saves, download sources and
+souvenirs back and says the server needs an update.
 
 ## Releasing
 

@@ -426,33 +426,27 @@ async fn capabilities() -> Json<serde_json::Value> {
             "hidden-games",
             "achievements-combined",
             "screenshots-hd",
-            // The 5.x launcher's contract, one name per fix it depends on: the
-            // launcher holds the base feature back from a server without its
-            // name (a 4.4 server advertised the same base list).
-            CLOUD_SAVES_STABLE_IDS,
-            EMULATION_SAVES_FILE_NAMES,
-            DOWNLOAD_SOURCES_DELETES,
-            SOUVENIRS_LAUNCHER_5,
+            // The 5.x launcher's contract: the fixes it depends on, which
+            // came in one release (5.0.1). The launcher holds cloud saves,
+            // emulation saves, download sources and souvenirs back from a
+            // server without it (a 4.4 server advertised the same base list).
+            LAUNCHER_5,
         ],
     }))
 }
 
-/// A game's snapshot id stays stable across versions, and a commit on a
-/// stale base answers 409 (`cloud-saves-v2` for launcher 5.x).
-const CLOUD_SAVES_STABLE_IDS: &str = "cloud-saves-v2-stable-ids";
-/// An unfinished emulation save lists `fileName` as "", never null.
-const EMULATION_SAVES_FILE_NAMES: &str = "emulation-saves-file-names";
-/// Download-source deletes read `all` and `downloadSourceId`.
-const DOWNLOAD_SOURCES_DELETES: &str = "download-sources-deletes";
-/// Souvenirs synced without a game key are repaired, the profile list is
-/// filled from the catalogue, and an achievement reset takes
-/// `removeSouvenirs`.
-const SOUVENIRS_LAUNCHER_5: &str = "souvenirs-launcher-5";
+/// The fixes launcher 5.x depends on: a game's snapshot id stays stable
+/// across versions and a commit on a stale base answers 409 (cloud saves);
+/// an unfinished emulation save lists `fileName` as "", never null;
+/// download-source deletes read `all` and `downloadSourceId`; souvenirs
+/// synced without a game key are repaired, the profile list is filled from
+/// the catalogue, and an achievement reset takes `removeSouvenirs`.
+const LAUNCHER_5: &str = "launcher-5";
 
 #[cfg(test)]
 mod capabilities_tests {
     #[tokio::test]
-    async fn the_launcher_5_contract_names_are_advertised() {
+    async fn the_launcher_5_contract_is_advertised() {
         let body = super::capabilities().await.0;
         let features: Vec<&str> = body["features"]
             .as_array()
@@ -460,13 +454,6 @@ mod capabilities_tests {
             .iter()
             .map(|f| f.as_str().unwrap())
             .collect();
-        for name in [
-            "cloud-saves-v2-stable-ids",
-            "emulation-saves-file-names",
-            "download-sources-deletes",
-            "souvenirs-launcher-5",
-        ] {
-            assert!(features.contains(&name), "{name} is missing");
-        }
+        assert!(features.contains(&"launcher-5"));
     }
 }
