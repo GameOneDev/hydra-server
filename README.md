@@ -101,9 +101,13 @@ subscription needed.
 | `HYDRA_BACKUP_KEEP` | `7` | Automatic backups kept before the oldest is pruned |
 | `HYDRA_EVENT_RETENTION_DAYS` | `90` | Days of history kept in the event log. How often the pruning runs is on the *Schedule* screen |
 | `HYDRA_PRESENCE_IDLE_MINUTES` | `15` | Quiet minutes after which a launcher counts as away, so its next call is logged as coming online (`0` switches these events off) |
+| `HYDRA_LAUNCHER_MINIMUM` | *(unset: `/capabilities` reports the floor, `4.4.0`, and `/health` warns no one)* | Launchers older than this are told to update: newer launchers read it from `/capabilities`, older ones see `/health` answer *"Update Hydra: this server needs launcher X or later (you have Y)"*. **For 4.x launchers (and 5.x before the version check) that notice is a failed server check: all their self-hosted features switch off and their souvenirs go to official Hydra until they update.** Can't be below the floor (it is raised to it, with a startup warning) unless `HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR` is set. See [Launcher versions](#launcher-versions) |
+| `HYDRA_LAUNCHER_RECOMMENDED` | *(unset)* | Launchers older than this are asked to update soon (a soft note). Ignored, with a startup warning, when below the minimum |
+| `HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR` | `false` | Allow `HYDRA_LAUNCHER_MINIMUM` below the floor. **Launchers older than the floor may fail silently** — cloud saves, download sources and other features. Only an explicit `true`/`1`/`yes`/`on` turns it on |
 
 `HYDRA_MAX_BYTES_PER_USER`, `HYDRA_BACKUPS_PER_GAME_LIMIT`,
-`HYDRA_AUTO_DELETE_SAVES` and `HYDRA_ALLOWED_USERS` can also be edited live from
+`HYDRA_AUTO_DELETE_SAVES`, `HYDRA_ALLOWED_USERS` and the three
+`HYDRA_LAUNCHER_*` settings can also be edited live from
 the admin panel; values saved there are stored in the database and override the
 environment until reset.
 
@@ -192,8 +196,9 @@ sends one immediately and reports the status code; a hook that fails twenty
 times in a row switches itself off.
 
 **Settings** — the default storage quota, the backups-per-game limit, whether
-the server deletes a save the launcher replaces, and the allowed-users list,
-applied immediately and persisted. Each value shows all three layers: the
+the server deletes a save the launcher replaces, the allowed-users list, and the
+minimum and recommended launcher versions (see
+[Launcher versions](#launcher-versions)), applied immediately and persisted. Each value shows all three layers: the
 environment default, whether an override is saved, and what is in force.
 
 #### Per-user limits
@@ -412,7 +417,12 @@ Implements the endpoints the launcher routes to a self-hosted cloud server:
   `DELETE|PUT|PATCH /profile/games/artifacts/{id}` (the launcher renames with
   PUT), `PUT …/{id}/freeze|unfreeze`
 - `PUT /profile/games/achievements` (union merge by achievement name, earliest
-  unlock wins), `DELETE /profile/games/achievements/{remoteGameId}`. The
+  unlock wins), `DELETE /profile/games/achievements/{remoteGameId}`, which
+  also deletes the game's souvenirs and their pictures with
+  `?removeSouvenirs=true` (launcher 5's reset asks, ticked by default;
+  without the parameter they stay, as for 4.x launchers; launcher 5 also
+  sends the game's `shop` and `objectId`, so souvenirs stored before the
+  game had a remote id are found even when its achievement row is gone). The
   launcher also sends `hasActiveSteamImport` per game, which is the only way
   this server can tell what its Steam integration brought in; a payload
   without it leaves the stored value alone
@@ -439,7 +449,20 @@ Implements the endpoints the launcher routes to a self-hosted cloud server:
 - `GET /profile/games/artwork`, `GET /profile/games/artwork/{userId}` — the
   launcher reads these back to repaint its library and to show other members'
   custom images on their profiles
-- `GET|POST|DELETE /profile/download-sources`
+- `GET /profile/games/artifacts/shared-with-me?objectId=&shop=`,
+  `POST /profile/games/artifacts/{id}/share`, `DELETE …/{id}/share/{recipientId}`,
+  `GET …/{id}/shares` — sharing a legacy backup with friends (launcher 4.x only)
+- `GET|POST|DELETE /profile/hidden-games` — games the user concealed or hid on
+  official Hydra, mirrored here so the artwork, stats, recent achievements and
+  playtime this server answers for other members leave them out
+- `GET|POST /profile/playtime`, `GET /profile/playtime/{userId}` — per-day
+  playtime for the profile heatmap
+- `GET /profile/members/{userId}` — whether a profile belongs to this server
+  (`{ isMember }`), for the "same server" badge
+- `GET /profile/banners/{userId}`, `DELETE /profile/banner` — the banner a
+  member uploaded here, read back where official Hydra has none
+- `GET|POST|DELETE /profile/download-sources` (`DELETE` takes the launcher's
+  `all=` and `downloadSourceId=` as well as `removeAll=`, `id=` and `url=`)
 - `GET /profile/emulation-saves`, `POST /profile/emulation-saves/upload-url`,
   `POST …/{id}/commit`, `POST …/{id}/download-url`, `PUT|DELETE …/{id}`
 - `POST /presigned-urls/{background-image|profile-image}` — profile image
@@ -460,8 +483,9 @@ Implements the endpoints the launcher routes to a self-hosted cloud server:
   screenshots (see [HD screenshots](#hd-screenshots))
 - `PUT|GET /storage/{token}` — S3-style presigned upload/download URLs
   (signed, short-lived, streamed to/from disk)
-- `GET /health`
-- `GET /capabilities` — version and feature list (see below)
+- `GET /health` — always `200`; `status` is `"ok"`, or an update notice for a
+  launcher older than the minimum (see [Launcher versions](#launcher-versions))
+- `GET /capabilities` — version, launcher versions and feature list (see below)
 - `GET /metrics` — Prometheus metrics (see Monitoring)
 
 ### Cloud Save V2
@@ -675,6 +699,47 @@ of what it adds runs on official Hydra, on paths this server doesn't serve:
 The achievement sync, souvenir, artwork, download-source, hidden-game, playtime
 and banner calls are all unchanged.
 
+### Launcher 5.0 (the Rust rewrite)
+
+Upstream rewrote the launcher in Rust for 5.0. The fork's self-hosted layer
+has been ported onto it, with the same features as 4.4.x except: no
+save sharing, no new or renamed legacy (v1) backups and no legacy
+automatic sync (5.x lists, unpins, deletes and restores the v1 backups
+kept here). Until a fork 5.x release is out, stay on fork launcher 4.4.x. **Deploy this server version before anyone moves to a fork 5.x
+build.** Everything below also applies to 4.x launchers, which keep working.
+
+What changed on this side for 5.x:
+
+- **Cloud Save V2 keeps one snapshot id per game.** The launcher (4.x and
+  5.x alike) uploads each version after the first expecting the game's
+  current snapshot id back, and throws away a commit whose id moved. Older
+  servers minted a new id at every upload, so every second and later upload
+  of a game failed in the launcher after the server had already stored it.
+  A commit now hands the game's id to the new version and keeps the replaced
+  one (when kept) under an id of its own; restoring a kept version swaps the
+  same way.
+- **A commit re-checks the version it was prepared from** and answers `409`
+  with `code: game/cloud-save-snapshot-conflict` when another machine
+  committed in between, instead of silently replacing that machine's save.
+- **Emulation saves** send `fileName` as `""` rather than `null`; 5.x drops a
+  save with a null name.
+- **Download sources**: `DELETE` understands the launcher's `all=` and
+  `downloadSourceId=` (before, every delete removed nothing).
+- **Souvenirs**: 5.x syncs achievements without `shop`/`objectId`, so a
+  souvenir can be stored before its game's key is known; the next sync that
+  carries the key repairs it. The profile list fills each achievement's
+  display name, description, icon and points from the official catalogue,
+  which 5.x no longer joins itself.
+- **Achievement reset** takes `?removeSouvenirs=true|false`: fork 5.x
+  asks whether the game's souvenirs go too (ticked by default) and sends
+  the game's `shop`/`objectId`, so souvenirs stored without a remote id are
+  found. Without the parameter souvenirs stay, as for 4.x launchers.
+
+The rest of the endpoint set and every wire format are unchanged. Of what
+5.x adds, cloud gifts, save statistics, RetroAchievements sync, the
+play-activity leaderboard heatmap and the new screenshot tiers all run on
+official Hydra and never come here.
+
 ### HD screenshots
 
 Launcher 4.3.0 uploads screenshots to official Hydra, at 1280×720 for an
@@ -755,7 +820,12 @@ path in the error.
 `GET /capabilities` (unauthenticated) reports what this build supports:
 
 ```json
-{ "name": "hydra-server", "version": "4.4.0", "features": ["cloud-saves-v2", "cloud-saves-v2-epic", "cloud-saves-v2-recompilation", "souvenirs", "screenshots-hd", "..."] }
+{
+  "name": "hydra-server",
+  "version": "5.0.2",
+  "launcher": { "minimum": "4.4.0", "recommended": "5.0.3", "floor": "4.4.0" },
+  "features": ["cloud-saves-v2", "cloud-saves-v2-epic", "cloud-saves-v2-recompilation", "souvenirs", "screenshots-hd", "launcher-5", "..."]
+}
 ```
 
 The launcher checks this before enabling a feature whose endpoints might not
@@ -764,6 +834,82 @@ routed to whichever cloud server is configured, and without this the only
 symptom would be a 404 in the middle of a sync. `features` is the contract to
 match on; `version` tracks the launcher release this server targets and is for
 display and support.
+
+Launcher 5.x also depends on fixes this server has from 5.0.2 on, advertised
+together as `launcher-5`: stable cloud-save snapshot ids and a 409 on a commit with a
+stale base, `fileName` as `""` (never null) for an unfinished emulation save,
+download-source deletes that read `all` and `downloadSourceId`, and the
+souvenir repairs (a game key filled in, the list filled from the catalogue,
+`removeSouvenirs` on an achievement reset). Without `launcher-5` (a 4.4.x
+server) the launcher holds cloud saves, emulation saves, download sources and
+souvenirs back and says the server needs an update.
+
+#### Launcher versions
+
+`launcher` says which launchers this server asks to update. A client that
+doesn't know the field ignores it, and a server that doesn't send it has no
+launcher requirement.
+
+- `minimum` — launchers older than this are not served correctly by this
+  server, in the operator's judgement, and are told to update
+  (`HYDRA_LAUNCHER_MINIMUM`). With none configured it reports the floor, but
+  `/health` (below) warns no one: upgrading the server alone never cuts a
+  launcher off.
+- `recommended` — optional; launchers older than this should update soon, a
+  soft note (`HYDRA_LAUNCHER_RECOMMENDED`). Never below `minimum`, and absent,
+  not `null`, when unset.
+- `floor` — the oldest launcher this server build serves correctly, built in:
+  **4.4.0**. The fork's self-hosted launcher releases are the 4.4.x line and
+  5.x, the end-to-end harness runs against 4.4.x launchers, and every endpoint
+  and wire format a 4.4 launcher uses is still served (the 5.x work only added
+  to them). Nothing older has been checked against this build. Older fork
+  launchers (4.1.x, 4.2.0) still talk to it; the floor is a line below which
+  nothing is promised, not one below which something was removed.
+
+Versions compare as `major.minor.patch`. A leading `v` is allowed and a
+pre-release or build suffix is ignored (`5.0.3-beta.1` counts as `5.0.3`);
+anything that doesn't parse is "unknown" and is never warned about or blocked.
+The values follow the admin panel live, without a restart.
+
+**Older launchers.** Launchers that predate this object (every 4.x, and 5.x
+builds before the version check) only show `/health`'s `status`. So a request
+whose `User-Agent` is `Hydra Launcher v<version>` with a version below a
+configured `minimum` (`HYDRA_LAUNCHER_MINIMUM` or the panel), and which does
+not send `X-Hydra-Compat`, gets an English sentence there instead of `"ok"`:
+
+```json
+{ "name": "hydra-server", "status": "Update Hydra: this server needs launcher 5.0.3 or later (you have 4.4.1)", "version": "5.0.2" }
+```
+
+Those launchers show it as a yellow "degraded" pill with the sentence in its
+tooltip. The response is still `200`, but **it is not a soft note for them:
+it cuts them off.** Every fork 4.x release (4.1.x, 4.2.0, 4.4.0–4.4.3) treats
+any `status` other than `"ok"` as a failed probe and drops the server's
+capabilities, so every self-hosted feature gated on them — cloud saves, hidden
+games, achievements, HD screenshots and the rest — switches off, and souvenir
+uploads and profile souvenir lists go to official Hydra instead of this server.
+5.x launchers before the version check do the same after a restart (they only
+keep features this server already gave them in that run). It lasts until they
+update. Raise the minimum only once your members can update; the panel repeats
+this warning next to the field.
+Launchers that read `launcher` send `X-Hydra-Compat: 1` and always get `"ok"`,
+as do monitors, curl and anything else without the launcher's `User-Agent`.
+
+**The floor and its override.** The minimum can't be set below the floor from
+the panel: saving it is refused with the reason. *Allow launchers below the
+server's floor* (`HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR` in the environment) lifts
+that, at a cost: launchers older than the floor are no longer told to update,
+and **may fail silently** — cloud saves, download sources and other features.
+While the minimum sits below the floor, the Settings screen shows a red
+*Floor overridden* line, the server logs a warning at startup, and the change is
+recorded in the history as `admin.launcher.floor_overridden` (a warning, so
+webhooks see it; `admin.launcher.floor_restored` when it ends). *Reset to
+environment* clears a panel override; an override set in the environment
+(`HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR` with a low `HYDRA_LAUNCHER_MINIMUM`) stays
+until the server restarts without those variables, and the red line says so.
+The panel stores only the launcher values you change, so saving another
+setting never copies the environment's launcher values into overrides. A `HYDRA_LAUNCHER_MINIMUM` below the floor
+without the override variable is raised to the floor, with a startup warning.
 
 ## Releasing
 

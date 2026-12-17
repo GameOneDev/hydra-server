@@ -35,16 +35,50 @@ export default {
       value: data.current.allowedUsers.join(", "),
     });
     const autoDelete = h("input", { type: "checkbox", checked: data.current.autoDeleteSaves });
+    /* Empty when no minimum is configured: /capabilities then reports the
+       floor, but /health never warns (see the hint below). */
+    const initialMinimum = data.current.launcherMinimumSet ? data.current.launcherMinimum : "";
+    const initialRecommended = data.current.launcherRecommended || "";
+    const launcherMinimum = h("input", {
+      class: "input mono",
+      type: "text",
+      placeholder: `none (${data.launcher.floor}, the floor)`,
+      value: initialMinimum,
+    });
+    const launcherRecommended = h("input", {
+      class: "input mono",
+      type: "text",
+      placeholder: "none",
+      value: initialRecommended,
+    });
+    const allowBelowFloor = h("input", {
+      type: "checkbox",
+      checked: data.current.launcherAllowBelowFloor,
+    });
 
     const save = async (event) => {
       const button = event.target;
       button.disabled = true;
+      /* Launcher fields go only when changed, so saving the quota doesn't
+         copy the environment's launcher policy (its floor override
+         included) into panel overrides. */
+      const launcher = {};
+      if (launcherMinimum.value.trim() !== initialMinimum) {
+        launcher.launcherMinimum = launcherMinimum.value.trim();
+      }
+      if (launcherRecommended.value.trim() !== initialRecommended) {
+        launcher.launcherRecommended = launcherRecommended.value.trim();
+      }
+      if (allowBelowFloor.checked !== data.current.launcherAllowBelowFloor) {
+        launcher.launcherAllowBelowFloor = allowBelowFloor.checked;
+      }
       try {
         await api.put("/admin/api/settings", {
           maxBytesPerUser: Math.max(0, Math.round(Number(quota.value || 0) * GIB)),
           backupsPerGameLimit: Number(backups.value || 1),
           autoDeleteSaves: autoDelete.checked,
           allowedUsers: allowed.value.split(",").map((entry) => entry.trim()).filter(Boolean),
+          ...launcher,
         });
         toast("Settings saved — in force now", "good");
         ctx.refresh();
@@ -58,7 +92,7 @@ export default {
     const reset = async () => {
       const ok = await confirm({
         title: "Clear panel overrides?",
-        body: "Every setting goes back to the value from the server environment.",
+        body: "Every setting goes back to the value from the server environment, and a launcher floor override made here is cleared.",
         confirmLabel: "Reset",
       });
       if (!ok) return;
@@ -76,6 +110,7 @@ export default {
         body: h(
           "div",
           { class: "card-body", style: { display: "grid", gap: "16px" } },
+          floorAlert(data),
           field(
             "Per-user storage quota (GiB)",
             quota,
@@ -97,6 +132,39 @@ export default {
             data.defaults.allowedUsers.length
               ? `Environment default: ${data.defaults.allowedUsers.join(", ")}.`
               : "Empty means everyone with a valid official Hydra login may use this server.",
+          ),
+          field(
+            "Minimum launcher version",
+            launcherMinimum,
+            `Launchers older than this are told to update. Empty: no minimum (launchers read the floor, ${data.launcher.floor}, and none is warned). This server serves ${data.launcher.floor} and later correctly. Environment default: ${data.defaults.launcherMinimumSet ? data.defaults.launcherMinimum : "none"}.`,
+          ),
+          h(
+            "div",
+            { class: "alert warning" },
+            icon("warning", 18),
+            h("div", {
+              class: "detail",
+              text: "Setting a minimum cuts older launchers off. 4.x launchers, and 5.x ones before the version check, read the update notice as a failed server check: every self-hosted feature (cloud saves, hidden games, achievements, HD screenshots and more) switches off for them, and their souvenirs go to official Hydra, until they update. Make sure your members can update first.",
+            }),
+          ),
+          field(
+            "Recommended launcher version",
+            launcherRecommended,
+            `Optional. Launchers older than this are asked to update soon. Never below the minimum. Environment default: ${data.defaults.launcherRecommended || "none"}.`,
+          ),
+          checkField(
+            "Allow launchers below the server's floor",
+            allowBelowFloor,
+            `Lets the minimum go below ${data.launcher.floor}. Environment default: ${data.defaults.launcherAllowBelowFloor ? "on" : "off"}.`,
+          ),
+          h(
+            "div",
+            { class: "alert critical" },
+            icon("warning", 18),
+            h("div", {
+              class: "detail",
+              text: `Launchers older than ${data.launcher.floor} are not served correctly by this server and may fail silently: cloud saves, download sources and other features. Only allow them if you know which launchers your members run.`,
+            }),
           ),
           h(
             "div",
@@ -135,6 +203,26 @@ export default {
                 data.current.allowedUsers.length ? data.current.allowedUsers.join(", ") : "everyone",
                 source(data, "allowed_users"),
               ),
+              h("dt", { text: "Minimum launcher" }),
+              h(
+                "dd",
+                {},
+                h("span", {
+                  class: "mono small",
+                  text: data.current.launcherMinimumSet ? data.current.launcherMinimum : `none (floor ${data.launcher.floor})`,
+                }),
+                data.launcher.floorOverridden ? pill("below floor", "critical") : null,
+                source(data, "launcher_minimum"),
+              ),
+              h("dt", { text: "Recommended launcher" }),
+              h(
+                "dd",
+                {},
+                h("span", { class: "mono small", text: data.current.launcherRecommended || "none" }),
+                source(data, "launcher_recommended"),
+              ),
+              h("dt", { text: "Launcher floor" }),
+              h("dd", {}, h("span", { class: "mono small", text: data.launcher.floor }), pill("built in")),
             ),
           ),
         }),
@@ -246,6 +334,35 @@ function proxyCard(proxy) {
           }),
     ),
   });
+}
+
+/**
+ * Shown for as long as the minimum launcher sits below the server's floor,
+ * whoever set it, so an override is never forgotten.
+ */
+function floorAlert(data) {
+  if (!data.launcher.floorOverridden) return null;
+
+  return h(
+    "div",
+    { class: "alert critical" },
+    icon("warning", 18),
+    h(
+      "div",
+      { class: "stack", style: { flex: 1 } },
+      h("div", {
+        class: "title",
+        style: { color: "var(--critical)" },
+        text: `Floor overridden: minimum ${data.current.launcherMinimum} is below the safe ${data.launcher.floor}`,
+      }),
+      h("div", {
+        class: "detail",
+        text: data.launcher.floorOverriddenByEnvironment
+          ? "Launchers in between are not told to update and may fail silently. The override comes from the server environment (HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR with a low HYDRA_LAUNCHER_MINIMUM): Reset to environment won't clear it. Raise the minimum here, or restart the server without those variables."
+          : "Launchers in between are not told to update and may fail silently. Raise the minimum, or Reset to environment, to clear it.",
+      }),
+    ),
+  );
 }
 
 /** A field whose control is a checkbox, so the label sits beside it. */

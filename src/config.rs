@@ -1,3 +1,4 @@
+use crate::launcher::{self, Version};
 use rand::RngCore;
 use std::path::{Path, PathBuf};
 
@@ -63,6 +64,19 @@ pub struct Config {
     /// portal posts the sign-in form there so a user never has to find their
     /// own access token.
     pub official_login_path: String,
+    /// Launchers older than this are told to update (`/capabilities`, and
+    /// `/health` for launchers that predate the `launcher` object). Held to
+    /// [`launcher::FLOOR`] unless `launcher_allow_below_floor` is set.
+    pub launcher_minimum: Version,
+    /// `HYDRA_LAUNCHER_MINIMUM` was set. Without it the minimum is the floor
+    /// for `/capabilities` but `/health` never warns.
+    pub launcher_minimum_set: bool,
+    /// Launchers older than this are asked to update soon. Never below the
+    /// minimum.
+    pub launcher_recommended: Option<Version>,
+    /// Lets the minimum sit below the server's floor. Off unless set
+    /// explicitly: launchers below the floor may fail silently.
+    pub launcher_allow_below_floor: bool,
 }
 
 fn env(key: &str, default: &str) -> String {
@@ -81,6 +95,52 @@ fn env_flag(key: &str, default: bool) -> bool {
     }
 }
 
+/// A safety override: on only when explicitly set to a truthy value, so an
+/// empty or mistyped variable keeps the safe behaviour.
+fn env_opt_in(key: &str) -> bool {
+    std::env::var(key).is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "true" | "1" | "yes" | "on"
+        )
+    })
+}
+
+/// A launcher version from the environment. Empty is unset; anything that
+/// doesn't parse is reported and treated as unset.
+fn env_version(key: &str) -> Option<Version> {
+    let raw = std::env::var(key).ok()?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+
+    let parsed = Version::parse(raw);
+    if parsed.is_none() {
+        tracing::warn!("{key}={raw:?} is not a version like 5.0.3; ignoring it");
+    }
+    parsed
+}
+
+/// The launcher policy from the environment, made consistent: a minimum below
+/// the floor without `HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR` is raised to the floor,
+/// with a warning, and so is anything else that doesn't hold together.
+fn launcher_policy_from_env() -> launcher::Policy {
+    let minimum = env_version("HYDRA_LAUNCHER_MINIMUM");
+    let mut policy = launcher::Policy {
+        minimum: minimum.unwrap_or(launcher::FLOOR),
+        minimum_set: minimum.is_some(),
+        recommended: env_version("HYDRA_LAUNCHER_RECOMMENDED"),
+        allow_below_floor: env_opt_in("HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR"),
+    };
+
+    for change in policy.settle() {
+        tracing::warn!("HYDRA_LAUNCHER_MINIMUM / HYDRA_LAUNCHER_RECOMMENDED: {change}");
+    }
+
+    policy
+}
+
 fn env_parse<T: std::str::FromStr>(key: &str, default: T) -> T {
     std::env::var(key)
         .ok()
@@ -94,6 +154,8 @@ impl Config {
         let data_dir = PathBuf::from(env("HYDRA_SERVER_DATA_DIR", "./data"));
 
         std::fs::create_dir_all(&data_dir).expect("failed to create data dir");
+
+        let launcher = launcher_policy_from_env();
 
         let secret = match std::env::var("HYDRA_SERVER_SECRET") {
             Ok(secret) if !secret.trim().is_empty() => secret,
@@ -138,6 +200,10 @@ impl Config {
             presence_idle_minutes: env_parse("HYDRA_PRESENCE_IDLE_MINUTES", 15),
             portal_enabled: env_flag("HYDRA_PORTAL_ENABLED", true),
             official_login_path: env("HYDRA_OFFICIAL_LOGIN_PATH", "/auth/login"),
+            launcher_minimum: launcher.minimum,
+            launcher_minimum_set: launcher.minimum_set,
+            launcher_recommended: launcher.recommended,
+            launcher_allow_below_floor: launcher.allow_below_floor,
             data_dir,
         }
     }
@@ -170,6 +236,10 @@ impl Config {
             presence_idle_minutes: 15,
             portal_enabled: true,
             official_login_path: "/auth/login".to_string(),
+            launcher_minimum: launcher::FLOOR,
+            launcher_minimum_set: false,
+            launcher_recommended: None,
+            launcher_allow_below_floor: false,
         }
     }
 

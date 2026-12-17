@@ -33,6 +33,8 @@ pub struct RuntimeSettings {
     /// Official user ids or usernames allowed on this server, lowercased.
     /// Empty = everyone with a valid official login.
     pub allowed_users: Vec<String>,
+    /// Which launchers are asked to update; see [`crate::launcher::Policy`].
+    pub launcher: crate::launcher::Policy,
 }
 
 impl RuntimeSettings {
@@ -42,6 +44,12 @@ impl RuntimeSettings {
             backups_per_game_limit: config.backups_per_game_limit,
             auto_delete_saves: config.auto_delete_saves,
             allowed_users: config.allowed_users.clone(),
+            launcher: crate::launcher::Policy {
+                minimum: config.launcher_minimum,
+                minimum_set: config.launcher_minimum_set,
+                recommended: config.launcher_recommended,
+                allow_below_floor: config.launcher_allow_below_floor,
+            },
         }
     }
 

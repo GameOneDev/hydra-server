@@ -25,9 +25,26 @@ const server = http.createServer((req, res) => {
       res.writeHead(401, { "content-type": "application/json" });
       return res.end(JSON.stringify({ message: "unauthorized" }));
     }
-    const id = auth.slice("Bearer ".length);
+    // A JWT-shaped token (the 5.x launcher's Rust e2e harness) stands for
+    // the user in its `userId` claim, as official Hydra's tokens do; any
+    // other token is the user id itself.
+    const token = auth.slice("Bearer ".length);
+    let id = token;
+    const parts = token.split(".");
+    if (parts.length === 3) {
+      try {
+        const claims = JSON.parse(Buffer.from(parts[1], "base64url").toString());
+        if (typeof claims.userId === "string") id = claims.userId;
+      } catch {}
+    }
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(JSON.stringify({ id, username: id, displayName: id }));
+  }
+  // A profile's souvenirs: official Hydra answers an empty page for a user
+  // with none (the launcher reads it when the server's page is empty).
+  if (req.method === "GET" && /^\/users\/[^/?]+\/souvenirs(\?|$)/.test(req.url)) {
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ items: [], hiddenReason: null }));
   }
   res.writeHead(404).end("{}");
 });

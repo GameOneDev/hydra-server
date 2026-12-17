@@ -80,15 +80,19 @@ pub async fn add(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveQuery {
-    #[serde(default)]
+    /// `downloadSourceId` is what the launcher sends (4.x and 5.x).
+    #[serde(default, alias = "downloadSourceId")]
     pub id: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
-    #[serde(default)]
+    /// `all` is what the launcher sends: `all=true` for "remove all", and
+    /// `all=false` beside a single source.
+    #[serde(default, alias = "all")]
     pub remove_all: Option<String>,
 }
 
 /// DELETE /profile/download-sources?url=…|id=…|removeAll=true
+/// (also the launcher's own `all=…&downloadSourceId=…` form)
 pub async fn remove(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -119,4 +123,92 @@ pub async fn remove(
     }
 
     Ok(StatusCode::OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestServer;
+
+    async fn add_source(server: &TestServer, id: &str, url: &str) {
+        sqlx::query(
+            "INSERT INTO download_sources (id, user_id, url, created_at)
+             VALUES (?, 'alice', ?, '2026-01-01T00:00:00Z')",
+        )
+        .bind(id)
+        .bind(url)
+        .execute(&server.state.pool)
+        .await
+        .expect("a source");
+    }
+
+    async fn remaining(server: &TestServer) -> Vec<String> {
+        sqlx::query_scalar("SELECT url FROM download_sources ORDER BY url")
+            .fetch_all(&server.state.pool)
+            .await
+            .expect("the sources")
+    }
+
+    fn query(raw: &str) -> RemoveQuery {
+        let uri: axum::http::Uri = format!("/?{raw}").parse().expect("a uri");
+        Query::<RemoveQuery>::try_from_uri(&uri)
+            .expect("the query")
+            .0
+    }
+
+    /// What the launcher sends to remove one source.
+    #[tokio::test]
+    async fn the_launchers_single_remove_is_understood() {
+        let server = TestServer::start().await;
+        add_source(&server, "one", "https://a.example/s.json").await;
+        add_source(&server, "two", "https://b.example/s.json").await;
+
+        remove(
+            State(server.state.clone()),
+            server.user("alice"),
+            Query(query("all=false&downloadSourceId=one")),
+        )
+        .await
+        .expect("the delete");
+
+        assert_eq!(remaining(&server).await, vec!["https://b.example/s.json"]);
+    }
+
+    /// What the launcher sends for "remove all".
+    #[tokio::test]
+    async fn the_launchers_remove_all_is_understood() {
+        let server = TestServer::start().await;
+        add_source(&server, "one", "https://a.example/s.json").await;
+        add_source(&server, "two", "https://b.example/s.json").await;
+
+        remove(
+            State(server.state.clone()),
+            server.user("alice"),
+            Query(query("all=true")),
+        )
+        .await
+        .expect("the delete");
+
+        assert!(remaining(&server).await.is_empty());
+    }
+
+    /// The launcher knows a synced source by its official id, which the
+    /// server never saw; it sends the url beside it, and that removes it.
+    #[tokio::test]
+    async fn an_unknown_id_with_a_url_removes_by_url() {
+        let server = TestServer::start().await;
+        add_source(&server, "uuid-1", "https://a.example/s.json").await;
+
+        remove(
+            State(server.state.clone()),
+            server.user("alice"),
+            Query(query(
+                "all=false&downloadSourceId=AbCd1234&url=https%3A%2F%2Fa.example%2Fs.json",
+            )),
+        )
+        .await
+        .expect("the delete");
+
+        assert!(remaining(&server).await.is_empty());
+    }
 }
