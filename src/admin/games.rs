@@ -283,7 +283,7 @@ mod tests {
     async fn listing(server: &TestServer) -> Value {
         let Json(value) = list(
             State(server.state.clone()),
-            AdminSession { expires_at: 0 },
+            AdminSession::for_test(),
             Query(ListQuery {
                 q: None,
                 shop: None,

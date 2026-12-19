@@ -31,6 +31,28 @@ pub struct Resolved {
     pub source: String,
 }
 
+/// The socket's peer, when the server was started with connect info.
+///
+/// `ConnectInfo<SocketAddr>` as an extractor fails the whole request without
+/// it, which is every router-level test; this one never fails.
+pub struct Peer(pub Option<SocketAddr>);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Peer {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Peer(
+            parts
+                .extensions
+                .get::<axum::extract::ConnectInfo<SocketAddr>>()
+                .map(|info| info.0),
+        ))
+    }
+}
+
 /// The caller's address.
 pub fn of(config: &Config, headers: &HeaderMap, socket: Option<SocketAddr>) -> String {
     resolve(config, headers, socket).ip

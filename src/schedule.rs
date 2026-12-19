@@ -70,7 +70,8 @@ pub enum Reason {
     After(String),
     Event(String),
     Condition(String),
-    Manual,
+    /// Run by hand from the panel; carries who, as the history's actor.
+    Manual(String),
 }
 
 impl Reason {
@@ -81,7 +82,7 @@ impl Reason {
             Reason::After(_) => "after",
             Reason::Event(_) => "event",
             Reason::Condition(_) => "condition",
-            Reason::Manual => "manual",
+            Reason::Manual(_) => "manual",
         }
     }
 
@@ -92,7 +93,7 @@ impl Reason {
             Reason::After(label) => label.clone(),
             Reason::Event(label) => label.clone(),
             Reason::Condition(label) => label.clone(),
-            Reason::Manual => "an operator asked for it".to_string(),
+            Reason::Manual(_) => "an operator asked for it".to_string(),
         }
     }
 }
@@ -280,7 +281,11 @@ pub async fn run(state: &AppState, id: &str, reason: Reason) -> ApiResult<Value>
     };
 
     let started = Utc::now();
-    let outcome = jobs::run(state, id, reason.kind()).await;
+    let by = match &reason {
+        Reason::Manual(by) => by.clone(),
+        _ => "system".to_string(),
+    };
+    let outcome = jobs::run(state, id, reason.kind(), &by).await;
     let finished = Utc::now();
 
     let (status, summary, detail) = match &outcome {
@@ -342,12 +347,16 @@ pub async fn run(state: &AppState, id: &str, reason: Reason) -> ApiResult<Value>
     let title = task.job.title;
     let summary = &recorded.summary;
     let event = match (&recorded.reason, recorded.status) {
-        (_, "error") => {
-            Event::system("system.task.failed", format!("{title} failed: {summary}")).warning()
-        }
-        (Reason::Manual, _) => {
-            Event::admin("admin.task.run", format!("Ran {title} by hand — {summary}"))
-        }
+        /* Same kind either way, so alert rules keep matching; a Run now
+        that failed is still the operator's, so it keeps their name. */
+        (_, "error") => Event::system("system.task.failed", format!("{title} failed: {summary}"))
+            .actor(by.as_str())
+            .warning(),
+        (Reason::Manual(by), _) => Event::admin(
+            by.as_str(),
+            "admin.task.run",
+            format!("Ran {title} by hand — {summary}"),
+        ),
         _ => Event::system("system.task.ran", format!("{title}: {summary}")),
     };
 
@@ -727,6 +736,7 @@ mod tests {
                 login_guard: Default::default(),
                 running_tasks: Default::default(),
                 presence: Default::default(),
+                admin_links: Default::default(),
             };
 
             let server = Self { state, dir };
@@ -767,7 +777,7 @@ mod tests {
         let server = TestServer::start().await;
 
         for job in jobs::JOBS.iter().filter(|job| job.schedulable) {
-            let result = run(&server.state, job.id, Reason::Manual)
+            let result = run(&server.state, job.id, Reason::Manual("admin".to_string()))
                 .await
                 .unwrap_or_else(|err| panic!("{} failed: {}", job.id, err.message));
 
@@ -882,7 +892,7 @@ mod tests {
             "the backup hasn't run"
         );
 
-        run(&server.state, "backup", Reason::Manual)
+        run(&server.state, "backup", Reason::Manual("admin".to_string()))
             .await
             .expect("a backup");
         assert!(matches!(
@@ -1017,14 +1027,14 @@ mod tests {
             assert!(is_running(&server.state, "vacuum"));
             assert!(Claim::take(&server.state, "vacuum").is_none());
 
-            let refusal = run(&server.state, "vacuum", Reason::Manual)
+            let refusal = run(&server.state, "vacuum", Reason::Manual("admin".to_string()))
                 .await
                 .expect_err("something else is already compacting");
             assert_eq!(refusal.status, StatusCode::CONFLICT);
         }
 
         assert!(!is_running(&server.state, "vacuum"));
-        run(&server.state, "vacuum", Reason::Manual)
+        run(&server.state, "vacuum", Reason::Manual("admin".to_string()))
             .await
             .expect("the claim was released");
     }
@@ -1099,12 +1109,67 @@ mod tests {
             .expect("a next run");
         assert!(next <= Utc::now() + Duration::hours(6) + Duration::minutes(1));
 
-        run(&server.state, "backup", Reason::Manual)
+        run(&server.state, "backup", Reason::Manual("admin".to_string()))
             .await
             .expect("a backup");
         assert!(matches!(
             server.asking("gc-blobs").await,
             Some(Reason::After(_))
         ));
+    }
+
+    async fn actor_of(state: &AppState, kind: &str) -> Option<String> {
+        sqlx::query_scalar("SELECT actor FROM events WHERE kind = ? ORDER BY id DESC LIMIT 1")
+            .bind(kind)
+            .fetch_optional(&state.pool)
+            .await
+            .expect("the events table")
+            .flatten()
+    }
+
+    #[tokio::test]
+    async fn a_run_by_hand_keeps_the_account_in_history_even_when_it_fails() {
+        let server = TestServer::start().await;
+        let by = "user:alice".to_string();
+
+        run(&server.state, "backup", Reason::Manual(by.clone()))
+            .await
+            .expect("a backup");
+        assert_eq!(
+            actor_of(&server.state, "system.backup").await.as_deref(),
+            Some("user:alice"),
+            "the backup the job wrote is the account's"
+        );
+        assert_eq!(
+            actor_of(&server.state, "admin.task.run").await.as_deref(),
+            Some("user:alice")
+        );
+
+        /* A file where the backup directory should be makes the next one fail. */
+        let backups = server.state.config.backup_dir();
+        std::fs::remove_dir_all(&backups).expect("the backup directory");
+        std::fs::write(&backups, b"in the way").expect("a blocking file");
+
+        run(&server.state, "backup", Reason::Manual(by.clone()))
+            .await
+            .expect_err("the backup cannot be written");
+        assert_eq!(
+            actor_of(&server.state, "system.task.failed")
+                .await
+                .as_deref(),
+            Some("user:alice"),
+            "a failed Run now is still the account's"
+        );
+
+        run(&server.state, "backup", Reason::Startup)
+            .await
+            .expect_err("still blocked");
+        assert_eq!(
+            actor_of(&server.state, "system.task.failed")
+                .await
+                .as_deref(),
+            Some("system"),
+            "a scheduled failure stays the system's"
+        );
     }
 }

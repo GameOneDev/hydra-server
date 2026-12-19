@@ -209,7 +209,7 @@ struct ResolveRequest {
 /// - `reopen` — back to open, for a decision made too quickly.
 async fn resolve(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(souvenir_id): Path<String>,
     Json(request): Json<ResolveRequest>,
 ) -> ApiResult<Json<Value>> {
@@ -295,7 +295,7 @@ async fn resolve(
     .await?
     .rows_affected();
 
-    let mut event = Event::admin(kind, summary)
+    let mut event = Event::admin(admin.actor(), kind, summary)
         .about(&owner)
         .detail(json!({ "souvenirId": souvenir_id, "reports": reports }));
     if let Some(freed) = freed {
@@ -354,7 +354,7 @@ mod tests {
     async fn listing(server: &TestServer, status: &str) -> Value {
         let Json(value) = list(
             State(server.state.clone()),
-            AdminSession { expires_at: 0 },
+            AdminSession::for_test(),
             Query(ListQuery {
                 status: Some(status.to_string()),
                 page: None,
@@ -369,7 +369,7 @@ mod tests {
     async fn act(server: &TestServer, action: &str) -> ApiResult<Json<Value>> {
         resolve(
             State(server.state.clone()),
-            AdminSession { expires_at: 0 },
+            AdminSession::for_test(),
             Path(SOUVENIR.to_string()),
             Json(ResolveRequest {
                 action: action.to_string(),
@@ -395,7 +395,7 @@ mod tests {
 
         let Json(detail) = detail(
             State(server.state.clone()),
-            AdminSession { expires_at: 0 },
+            AdminSession::for_test(),
             Path(SOUVENIR.to_string()),
         )
         .await

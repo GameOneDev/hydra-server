@@ -103,7 +103,7 @@ struct UpdateRequest {
 
 async fn update(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
     Json(request): Json<UpdateRequest>,
 ) -> ApiResult<Json<Value>> {
@@ -113,6 +113,7 @@ async fn update(
     crate::events::record(
         &state,
         Event::admin(
+            admin.actor(),
             "admin.schedule.updated",
             format!("{} is now {summary}", task.job.title),
         )
@@ -133,10 +134,10 @@ async fn update(
 
 async fn run(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let result = schedule::run(&state, &id, Reason::Manual).await?;
+    let result = schedule::run(&state, &id, Reason::Manual(admin.actor())).await?;
 
     Ok(Json(json!({
         "ok": true,

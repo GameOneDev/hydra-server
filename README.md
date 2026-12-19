@@ -37,6 +37,11 @@ own. If someone isn't logged into Hydra, they can't use your server.
 Optionally restrict who may use the server with `HYDRA_ALLOWED_USERS`, or block
 users from the admin panel.
 
+The same Hydra accounts can run the server: an account listed in
+`HYDRA_ADMIN_USERS` (or added on the panel's *Settings* screen) opens the admin
+panel from inside the launcher, with no separate password — see
+[Signing in from Hydra](#signing-in-from-hydra).
+
 ## Running
 
 ```bash
@@ -82,7 +87,8 @@ subscription needed.
 | `HYDRA_SERVER_PUBLIC_URL` | `http://<bind>` | URL clients reach the server on — **must** be set when behind a reverse proxy, or whenever the bind address is `0.0.0.0`, since upload/download URLs are built from it and the launcher connects to exactly what it is given. The server warns at startup when it can't work |
 | `HYDRA_SERVER_DATA_DIR` | `./data` | SQLite database + stored save files |
 | `HYDRA_OFFICIAL_API_URL` | `https://hydra-api-us-east-1.losbroxas.org` | Official API used to validate launcher tokens. If token validation fails with your launcher build, set this to the same API URL the launcher was built with (`MAIN_VITE_API_URL`) |
-| `HYDRA_ADMIN_PASSWORD` | *(empty)* | Password for `/admin`. Panel is disabled while empty |
+| `HYDRA_ADMIN_PASSWORD` | *(empty)* | Password for `/admin`. Empty switches password sign-in off; the panel is disabled only when there are no admin accounts either |
+| `HYDRA_ADMIN_USERS` | *(empty)* | Comma-separated official Hydra user **ids** that may open `/admin` from the launcher, with no password. Always admins: the panel can add more but not remove these. See [Signing in from Hydra](#signing-in-from-hydra) |
 | `HYDRA_SERVER_SECRET` | auto-generated | Secret signing storage URLs and admin sessions; persisted to `<data dir>/.secret` when auto-generated |
 | `HYDRA_MAX_BYTES_PER_USER` | `0` (unlimited) | Per-user storage quota in bytes — counts save backups, Cloud Save V2 blobs (once per distinct file), emulation saves, custom game artwork, achievement souvenirs and HD screenshot copies. Profile banners and avatars are excluded: each is capped at 30 MB and replaces the file it supersedes, so they can't grow. Checked when an upload is authorized, against the size the launcher declares |
 | `HYDRA_BACKUPS_PER_GAME_LIMIT` | `100` | Max save backups per game per user |
@@ -106,10 +112,11 @@ subscription needed.
 | `HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR` | `false` | Allow `HYDRA_LAUNCHER_MINIMUM` below the floor. **Launchers older than the floor may fail silently** — cloud saves, download sources and other features. Only an explicit `true`/`1`/`yes`/`on` turns it on |
 
 `HYDRA_MAX_BYTES_PER_USER`, `HYDRA_BACKUPS_PER_GAME_LIMIT`,
-`HYDRA_AUTO_DELETE_SAVES`, `HYDRA_ALLOWED_USERS` and the three
+`HYDRA_AUTO_DELETE_SAVES`, `HYDRA_ALLOWED_USERS`, the admin accounts (added
+to `HYDRA_ADMIN_USERS`, never replacing it) and the three
 `HYDRA_LAUNCHER_*` settings can also be edited live from
 the admin panel; values saved there are stored in the database and override the
-environment until reset.
+environment until reset (a reset keeps the admin accounts added there).
 
 The first three are the server's answer for everyone. Any one of them can be
 overridden for a single account on that user's page in the panel — see
@@ -117,8 +124,59 @@ overridden for a single account on that user's page in the panel — see
 
 ### Admin panel
 
-Open `https://your-server/admin` and sign in with `HYDRA_ADMIN_PASSWORD`. The
-panel is a full operations console for the server, in eleven screens.
+Open `https://your-server/admin` and sign in with `HYDRA_ADMIN_PASSWORD`, or
+open it from Hydra with an admin account (below). The panel is a full
+operations console for the server, in eleven screens.
+
+#### Signing in from Hydra
+
+A Hydra account can be an admin of the server, so whoever runs it doesn't need
+a second login:
+
+1. Have the person sign in to the server from Hydra once, so it knows them.
+2. Make them an admin: add their username or id to **Settings → Admin
+   accounts** (a username is saved as the account's id), or put their id in
+   `HYDRA_ADMIN_USERS` and restart. The id is on the **Users** screen, under
+   the name, and on the user's own page; it is the id the official Hydra API
+   reports, not the username, because usernames can be given up and
+   registered again by someone else.
+3. In the launcher, **Settings → self-hosted server → Open admin panel**
+   opens the panel already signed in as that account. The launcher shows the
+   entry only to admins of a server that advertises `admin-panel` in
+   `/capabilities`.
+
+What happens underneath: the launcher asks `POST /profile/server-admin/session`
+with its own Hydra token for a one-time link (`/admin/auth/<code>`, random,
+valid for 60 seconds and for one use), and opens that in its window; the
+server sets the usual admin cookie and goes to `/admin`. The token itself is
+never put in a URL. `GET /profile/server-admin` answers `{"admin": true|false}`
+for the launcher's account.
+
+- **Who did what.** Everything done in the panel is recorded in the History
+  under the account (`user:<id>`, shown by name), instead of `admin` as with
+  the password. Sign-ins (`auth.admin.login`, with `method`), sign-outs
+  (`auth.admin.logout`) and a non-admin asking for a link
+  (`auth.admin.denied`, at most once per account every 10 minutes) are
+  recorded too; changes to the admin list are
+  `admin.admins.updated`.
+- **Taking access away is immediate.** Every request checks the account is
+  still an admin, still on the server and not blocked: removing someone from
+  the list, blocking or deleting them ends their open session on their next
+  click, and the panel tells them it ended. It stays ended: putting them back
+  on the list or unblocking them later does not revive an old cookie, they
+  open the panel from Hydra again. Deleting an account also takes it off the
+  admin list, so it is not an admin if it signs in to the server again.
+  Accounts from `HYDRA_ADMIN_USERS` can only be removed by changing the
+  environment (a deleted one that returns is still an admin while it is
+  listed there).
+- **Admins are always allowed** on the server, even when *Allowed users*
+  leaves them out.
+- **No lockout trap.** Without `HYDRA_ADMIN_PASSWORD` the admin list can't be
+  emptied from the panel, nor its last admin deleted, unless
+  `HYDRA_ADMIN_USERS` has someone in it. *Reset to environment* clears every
+  other override but keeps the admin list; a non-admin asking for a link never counts toward the password lockout.
+- Over plain `http://` the cookie and link travel unencrypted, exactly like
+  the password; put the server behind HTTPS if the network isn't yours.
 
 **Overview** — headline totals (users, storage, cloud saves, backups), a
 30-day activity chart, a live feed of what the server has been doing, the
@@ -344,7 +402,8 @@ are recorded in the event log, the restore at critical severity.
 
 Both password forms — the admin panel and the portal — lock an address out
 after `HYDRA_LOGIN_MAX_ATTEMPTS` failures within fifteen minutes, and every
-failure and lockout is recorded in the event log.
+failure and lockout is recorded in the event log. Signing in from Hydra
+needs no password and never counts toward the admin lockout.
 
 ### Client addresses behind a proxy
 

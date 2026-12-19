@@ -85,6 +85,7 @@ async fn list(
             format!(
                 "(e.summary LIKE ?{i} ESCAPE '\\' OR e.kind LIKE ?{i} ESCAPE '\\'
                   OR e.actor LIKE ?{i} ESCAPE '\\' OR e.detail LIKE ?{i} ESCAPE '\\'
+                  OR au.display_name LIKE ?{i} ESCAPE '\\' OR au.username LIKE ?{i} ESCAPE '\\'
                   OR u.display_name LIKE ?{i} ESCAPE '\\' OR g.name LIKE ?{i} ESCAPE '\\')"
             )
         });

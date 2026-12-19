@@ -54,6 +54,7 @@ impl TestServer {
             login_guard: Default::default(),
             running_tasks: Default::default(),
             presence: Default::default(),
+            admin_links: Default::default(),
         };
 
         let server = Self { state, dir };

@@ -374,7 +374,7 @@ async fn download_snapshot_file(
 /// blob it alone was keeping alive.
 async fn delete_snapshot(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let owner = snapshot_owner(&state, &id).await?;
@@ -395,7 +395,7 @@ async fn delete_snapshot(
 
     crate::events::record(
         &state,
-        Event::admin("admin.save.deleted", "Deleted a cloud save")
+        Event::admin(admin.actor(), "admin.save.deleted", "Deleted a cloud save")
             .about(&owner)
             .detail(json!({ "snapshotId": id }))
             .size(before - after)
@@ -420,7 +420,7 @@ async fn snapshot_owner(state: &AppState, id: &str) -> ApiResult<String> {
 
 async fn delete_artifact(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let size: Option<i64> =
@@ -438,7 +438,7 @@ async fn delete_artifact(
 
     crate::events::record(
         &state,
-        Event::admin("admin.save.deleted", "Deleted a save backup")
+        Event::admin(admin.actor(), "admin.save.deleted", "Deleted a save backup")
             .detail(json!({ "artifactId": id }))
             .size(size)
             .warning(),
@@ -475,7 +475,7 @@ struct FreezeRequest {
 /// launcher would otherwise rotate away.
 async fn set_frozen(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
     Json(payload): Json<FreezeRequest>,
 ) -> ApiResult<Json<Value>> {
@@ -492,6 +492,7 @@ async fn set_frozen(
     crate::events::record(
         &state,
         Event::admin(
+            admin.actor(),
             if payload.frozen {
                 "admin.save.frozen"
             } else {
@@ -516,7 +517,7 @@ async fn set_frozen(
 
 async fn delete_emulation_save(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let size: Option<i64> =
@@ -534,10 +535,14 @@ async fn delete_emulation_save(
 
     crate::events::record(
         &state,
-        Event::admin("admin.save.deleted", "Deleted an emulation save")
-            .detail(json!({ "saveId": id }))
-            .size(size)
-            .warning(),
+        Event::admin(
+            admin.actor(),
+            "admin.save.deleted",
+            "Deleted an emulation save",
+        )
+        .detail(json!({ "saveId": id }))
+        .size(size)
+        .warning(),
     )
     .await;
 

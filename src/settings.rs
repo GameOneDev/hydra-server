@@ -8,6 +8,9 @@ pub const MAX_BYTES_PER_USER: &str = "max_bytes_per_user";
 pub const BACKUPS_PER_GAME_LIMIT: &str = "backups_per_game_limit";
 pub const AUTO_DELETE_SAVES: &str = "auto_delete_saves";
 pub const ALLOWED_USERS: &str = "allowed_users";
+/// Admin accounts added from the panel: official user ids, comma-separated.
+/// Added to `HYDRA_ADMIN_USERS`, never replacing it.
+pub const ADMIN_USERS: &str = "admin_users";
 /// An empty value is a saved "no minimum": `/capabilities` reports the floor
 /// and `/health` never warns, whatever the environment says.
 pub const LAUNCHER_MINIMUM: &str = "launcher_minimum";
@@ -42,6 +45,7 @@ pub async fn load(pool: &SqlitePool, config: &Config) -> RuntimeSettings {
             }
             AUTO_DELETE_SAVES => settings.auto_delete_saves = value == "true",
             ALLOWED_USERS => settings.allowed_users = parse_allowed_users(&value),
+            ADMIN_USERS => settings.admin_users = parse_admin_users(&value),
             LAUNCHER_MINIMUM => {
                 if value.trim().is_empty() {
                     settings.launcher.minimum = crate::launcher::FLOOR;
@@ -73,6 +77,17 @@ pub fn parse_allowed_users(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// Admin ids, trimmed but not lowercased: official ids are compared exactly.
+pub fn parse_admin_users(raw: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in raw.split(',').map(str::trim).filter(|id| !id.is_empty()) {
+        if !ids.iter().any(|known| known == id) {
+            ids.push(id.to_string());
+        }
+    }
+    ids
+}
+
 pub async fn set(pool: &SqlitePool, key: &str, value: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO server_settings (key, value, updated_at) VALUES (?, ?, ?)
@@ -89,10 +104,18 @@ pub async fn set(pool: &SqlitePool, key: &str, value: &str) -> Result<(), sqlx::
     Ok(())
 }
 
-/// Drops every panel override so the environment values apply again.
-pub async fn clear(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM server_settings")
-        .execute(pool)
-        .await?;
+/// Drops every panel override except `keep`, so the environment values apply
+/// again.
+pub async fn clear_except(pool: &SqlitePool, keep: &[&str]) -> Result<(), sqlx::Error> {
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new("DELETE FROM server_settings");
+    if !keep.is_empty() {
+        query.push(" WHERE key NOT IN (");
+        let mut keys = query.separated(", ");
+        for key in keep {
+            keys.push_bind(*key);
+        }
+        keys.push_unseparated(")");
+    }
+    query.build().execute(pool).await?;
     Ok(())
 }

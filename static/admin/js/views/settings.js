@@ -34,6 +34,15 @@ export default {
       placeholder: "ids or usernames, comma separated",
       value: data.current.allowedUsers.join(", "),
     });
+    /* Ids, as stored. Names are shown beside the field; a username typed
+       here is turned into its account's id when saved. */
+    const initialAdmins = data.admins.panel.map((admin) => admin.id).join(", ");
+    const admins = h("input", {
+      class: "input",
+      type: "text",
+      placeholder: "usernames or ids, comma separated",
+      value: initialAdmins,
+    });
     const autoDelete = h("input", { type: "checkbox", checked: data.current.autoDeleteSaves });
     /* Empty when no minimum is configured: /capabilities then reports the
        floor, but /health never warns (see the hint below). */
@@ -72,6 +81,9 @@ export default {
       if (allowBelowFloor.checked !== data.current.launcherAllowBelowFloor) {
         launcher.launcherAllowBelowFloor = allowBelowFloor.checked;
       }
+      /* Likewise the admin list: only an edit is checked and saved. */
+      const adminUsers = admins.value.split(",").map((entry) => entry.trim()).filter(Boolean);
+      if (adminUsers.join(", ") !== initialAdmins) launcher.adminUsers = adminUsers;
       try {
         await api.put("/admin/api/settings", {
           maxBytesPerUser: Math.max(0, Math.round(Number(quota.value || 0) * GIB)),
@@ -92,13 +104,17 @@ export default {
     const reset = async () => {
       const ok = await confirm({
         title: "Clear panel overrides?",
-        body: "Every setting goes back to the value from the server environment, and a launcher floor override made here is cleared.",
+        body: "Every setting goes back to the value from the server environment and a launcher floor override made here is cleared. Admin accounts are kept: remove them from the admin list if you mean to.",
         confirmLabel: "Reset",
       });
       if (!ok) return;
-      await api.del("/admin/api/settings");
-      toast("Overrides cleared", "good");
-      ctx.refresh();
+      try {
+        await api.del("/admin/api/settings");
+        toast("Overrides cleared", "good");
+        ctx.refresh();
+      } catch (error) {
+        toast(error.message, "critical");
+      }
     };
 
     return h(
@@ -132,6 +148,28 @@ export default {
             data.defaults.allowedUsers.length
               ? `Environment default: ${data.defaults.allowedUsers.join(", ")}.`
               : "Empty means everyone with a valid official Hydra login may use this server.",
+          ),
+          h(
+            "div",
+            { class: "field" },
+            h("label", { text: "Admin accounts" }),
+            admins,
+            data.admins.panel.length ? adminList(data.admins.panel) : null,
+            data.admins.environment.length
+              ? h(
+                  "div",
+                  { class: "stack", style: { gap: "4px" } },
+                  h("span", { class: "hint", text: "Always admins (HYDRA_ADMIN_USERS, can't be removed here):" }),
+                  adminList(data.admins.environment, true),
+                )
+              : null,
+            h("span", {
+              class: "hint",
+              text: "Hydra accounts that can open this panel from the launcher, without a password, and sign in to it as themselves: what they do is recorded under their name. Type a username of someone who has used this server, or their id from the Users screen; it is saved as the id, because usernames can change hands. Taking someone off the list ends their open session immediately. Admins can use the server even when Allowed users leaves them out.",
+            }),
+            data.admins.passwordEnabled
+              ? null
+              : h("span", { class: "hint", text: "There is no HYDRA_ADMIN_PASSWORD, so this list (with HYDRA_ADMIN_USERS) is the only way in: it can't be left empty." }),
           ),
           field(
             "Minimum launcher version",
@@ -203,6 +241,17 @@ export default {
                 data.current.allowedUsers.length ? data.current.allowedUsers.join(", ") : "everyone",
                 source(data, "allowed_users"),
               ),
+              h("dt", { text: "Admin accounts" }),
+              h(
+                "dd",
+                {},
+                data.admins.environment.length + data.admins.panel.length
+                  ? [...data.admins.environment, ...data.admins.panel].map(adminName).join(", ")
+                  : "none",
+                source(data, "admin_users"),
+              ),
+              h("dt", { text: "Password sign-in" }),
+              h("dd", {}, data.admins.passwordEnabled ? "on (HYDRA_ADMIN_PASSWORD)" : "off"),
               h("dt", { text: "Minimum launcher" }),
               h(
                 "dd",
@@ -361,6 +410,30 @@ function floorAlert(data) {
           ? "Launchers in between are not told to update and may fail silently. The override comes from the server environment (HYDRA_LAUNCHER_ALLOW_BELOW_FLOOR with a low HYDRA_LAUNCHER_MINIMUM): Reset to environment won't clear it. Raise the minimum here, or restart the server without those variables."
           : "Launchers in between are not told to update and may fail silently. Raise the minimum, or Reset to environment, to clear it.",
       }),
+    ),
+  );
+}
+
+function adminName(admin) {
+  return admin.displayName || admin.username || admin.id;
+}
+
+/** Admin accounts with names where the server knows them. */
+function adminList(admins, fixed = false) {
+  return h(
+    "div",
+    { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
+    ...admins.map((admin) =>
+      h(
+        "span",
+        {
+          class: "row",
+          style: { gap: "4px" },
+          title: admin.known ? `id ${admin.id}` : `id ${admin.id} — hasn't used this server yet`,
+        },
+        admin.known ? h("a", { href: `#/users/${encodeURIComponent(admin.id)}`, text: adminName(admin) }) : h("span", { class: "mono small", text: admin.id }),
+        fixed ? pill("environment") : null,
+      ),
     ),
   );
 }

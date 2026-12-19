@@ -32,7 +32,7 @@ struct DeleteRequest {
 
 async fn delete_orphans(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     body: Option<Json<DeleteRequest>>,
 ) -> ApiResult<Json<Value>> {
     let keys = body.map(|Json(body)| body).unwrap_or_default().keys;
@@ -43,6 +43,7 @@ async fn delete_orphans(
     crate::events::record(
         &state,
         Event::admin(
+            admin.actor(),
             "admin.maintenance",
             result["summary"]
                 .as_str()

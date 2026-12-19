@@ -113,7 +113,7 @@ fn validate(request: &WebhookRequest) -> ApiResult<(String, String)> {
 
 async fn create(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Json(request): Json<WebhookRequest>,
 ) -> ApiResult<Json<Value>> {
     let (url, format) = validate(&request)?;
@@ -137,17 +137,21 @@ async fn create(
 
     crate::events::record(
         &state,
-        Event::admin("admin.webhook.created", format!("Webhook added for {url}"))
-            .detail(json!({ "id": id, "url": url, "format": format })),
+        Event::admin(
+            admin.actor(),
+            "admin.webhook.created",
+            format!("Webhook added for {url}"),
+        )
+        .detail(json!({ "id": id, "url": url, "format": format })),
     )
     .await;
 
-    detail(State(state), AdminSession { expires_at: 0 }, Path(id)).await
+    detail(State(state), admin, Path(id)).await
 }
 
 async fn update(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
     Json(request): Json<WebhookRequest>,
 ) -> ApiResult<Json<Value>> {
@@ -189,6 +193,7 @@ async fn update(
     crate::events::record(
         &state,
         Event::admin(
+            admin.actor(),
             "admin.webhook.updated",
             format!("Webhook updated for {url}"),
         )
@@ -196,12 +201,12 @@ async fn update(
     )
     .await;
 
-    detail(State(state), AdminSession { expires_at: 0 }, Path(id)).await
+    detail(State(state), admin, Path(id)).await
 }
 
 async fn remove(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let url: Option<String> = sqlx::query_scalar("SELECT url FROM webhooks WHERE id = ?")
@@ -218,6 +223,7 @@ async fn remove(
     crate::events::record(
         &state,
         Event::admin(
+            admin.actor(),
             "admin.webhook.deleted",
             format!("Webhook removed for {url}"),
         )

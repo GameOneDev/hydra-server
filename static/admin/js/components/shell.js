@@ -5,7 +5,7 @@ import * as fmt from "/assets/shared/js/format.js";
 import { navigate } from "/assets/shared/js/router.js";
 import { theme, toggleTheme } from "/assets/admin/js/store.js";
 import { api } from "/assets/shared/js/api.js";
-import { toast } from "/assets/shared/js/components/ui.js";
+import { toast, avatar } from "/assets/shared/js/components/ui.js";
 
 /** Adding a screen: one entry here, one route in main.js, one view file. */
 export const NAV = [
@@ -27,7 +27,7 @@ export const NAV = [
   ] },
 ];
 
-export function createShell({ onSearch }) {
+export function createShell({ onSearch, session = null, onSignedOut = () => location.reload() }) {
   const navItems = new Map();
 
   const nav = h("nav", { class: "nav" });
@@ -49,6 +49,29 @@ export function createShell({ onSearch }) {
 
   const footer = h("div", { class: "sidebar-footer" });
 
+  /* Who is signed in: the admin account from Hydra, or the shared password. */
+  const account = session?.user;
+  const who = h(
+    "div",
+    {
+      class: "identity",
+      style: { padding: "8px 12px" },
+      title: account
+        ? `Signed in from Hydra as ${account.displayName || account.id} (${account.id})`
+        : "Signed in with the admin password",
+    },
+    account ? avatar(account) : avatar({ displayName: "Password" }),
+    h(
+      "div",
+      { class: "stack", style: { minWidth: 0 } },
+      h("span", { class: "name truncate", text: account ? account.displayName || account.id : "Password" }),
+      h("span", {
+        class: "muted small truncate",
+        text: account ? (account.username ? `@${account.username} · from Hydra` : "from Hydra") : "admin password",
+      }),
+    ),
+  );
+
   const sidebar = h(
     "aside",
     { class: "sidebar" },
@@ -64,6 +87,7 @@ export function createShell({ onSearch }) {
       ),
     ),
     nav,
+    who,
     footer,
   );
 
@@ -104,7 +128,7 @@ export function createShell({ onSearch }) {
         "aria-label": "Sign out",
         onclick: async () => {
           await api.post("/admin/api/logout").catch(() => {});
-          location.reload();
+          onSignedOut();
         },
       },
       icon("logout"),

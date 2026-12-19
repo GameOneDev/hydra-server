@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn kinds_match_as_prefixes() {
         let commit = Event::sync("cloud_save.committed", "u", "synced");
-        let deleted = Event::admin("admin.user.deleted", "gone");
+        let deleted = Event::admin("admin", "admin.user.deleted", "gone");
 
         assert!(hook(&["cloud_save."], Severity::Info).matches(&commit));
         assert!(!hook(&["cloud_save."], Severity::Info).matches(&deleted));

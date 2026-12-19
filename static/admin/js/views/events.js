@@ -80,7 +80,11 @@ const COLUMNS = [
     key: "user",
     label: "User",
     render: (row) =>
-      row.user?.id ? userCell(row.user) : h("span", { class: "muted", text: row.actor ?? "—" }),
+      row.user?.id
+        ? userCell(row.user)
+        : row.actorUser?.id
+          ? userCell(row.actorUser)
+          : h("span", { class: "muted", text: row.actor ?? "—" }),
   },
   {
     key: "actor",
@@ -88,7 +92,10 @@ const COLUMNS = [
     default: false,
     /* Who did it, as opposed to who it was about — the same for a sync, very
        much not for an operator deleting someone else's save. */
-    render: (row) => h("span", { class: "mono small", text: row.actor ?? "—" }),
+    render: (row) =>
+      row.actorUser?.id
+        ? h("span", { class: "small", title: row.actor, text: actorName(row) })
+        : h("span", { class: "mono small", text: row.actor ?? "—" }),
   },
   {
     key: "game",
@@ -276,6 +283,12 @@ function withoutDescription(detail) {
   };
 }
 
+/** An actor of `user:{id}` by the name the server knows the account by. */
+function actorName(row) {
+  const user = row.actorUser;
+  return user?.displayName || user?.username || user?.id || row.actor || "—";
+}
+
 function details(row) {
   const { rest, description } = withoutDescription(row.detail);
 
@@ -287,7 +300,7 @@ function details(row) {
       ["Kind", row.kind, true],
       ["Category", row.category],
       ["Severity", row.severity],
-      ["Actor", row.actor ?? "—"],
+      ["Actor", row.actorUser?.id ? `${actorName(row)} (${row.actor})` : row.actor ?? "—"],
       row.ip ? ["Address", row.ip] : null,
       row.user?.id ? ["Subject", row.user.displayName || row.user.id] : null,
       row.game?.objectId ? ["Game", fmt.gameName(row.game)] : null,

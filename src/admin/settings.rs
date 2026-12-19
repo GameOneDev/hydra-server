@@ -7,17 +7,19 @@
 
 use super::AdminSession;
 use crate::client_ip;
+use crate::client_ip::Peer;
 use crate::error::{ApiError, ApiResult};
 use crate::events::Event;
 use crate::launcher::{self, Policy, Version};
 use crate::settings as store;
 use crate::state::{AppState, RuntimeSettings};
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sqlx::Row;
 use std::net::SocketAddr;
 
 pub fn router() -> Router<AppState> {
@@ -34,14 +36,14 @@ pub fn router() -> Router<AppState> {
 /// "Every sign-in is logged from the same address" is a proxy question, and
 /// the only way to answer it is to compare what arrived with what was
 /// believed — so the screen shows both, for the request that drew it.
-fn proxy_report(state: &AppState, headers: &HeaderMap, peer: SocketAddr) -> Value {
-    let resolved = client_ip::resolve(&state.config, headers, Some(peer));
+fn proxy_report(state: &AppState, headers: &HeaderMap, peer: Option<SocketAddr>) -> Value {
+    let resolved = client_ip::resolve(&state.config, headers, peer);
     let observed = client_ip::observed_headers(headers);
 
     json!({
         "clientIp": resolved.ip,
         "source": resolved.source,
-        "peer": peer.ip().to_string(),
+        "peer": peer.map(|peer| peer.ip().to_string()),
         "trustProxyHeaders": state.config.trust_proxy_headers,
         "header": state.config.client_ip_header,
         "hops": state.config.trusted_proxy_hops,
@@ -58,7 +60,7 @@ fn proxy_report(state: &AppState, headers: &HeaderMap, peer: SocketAddr) -> Valu
 async fn payload(
     state: &AppState,
     headers: &HeaderMap,
-    peer: SocketAddr,
+    peer: Option<SocketAddr>,
 ) -> ApiResult<Json<Value>> {
     let current = state.settings.read().await.clone();
     let defaults = RuntimeSettings::from_config(&state.config);
@@ -74,6 +76,7 @@ async fn payload(
             "backupsPerGameLimit": current.backups_per_game_limit,
             "autoDeleteSaves": current.auto_delete_saves,
             "allowedUsers": current.allowed_users,
+            "adminUsers": current.admin_users,
             "launcherMinimum": current.launcher.minimum.to_string(),
             "launcherMinimumSet": current.launcher.minimum_set,
             "launcherRecommended": current.launcher.recommended.map(|v| v.to_string()),
@@ -84,6 +87,7 @@ async fn payload(
             "backupsPerGameLimit": defaults.backups_per_game_limit,
             "autoDeleteSaves": defaults.auto_delete_saves,
             "allowedUsers": defaults.allowed_users,
+            "adminUsers": defaults.admin_users,
             "launcherMinimum": defaults.launcher.minimum.to_string(),
             "launcherMinimumSet": defaults.launcher.minimum_set,
             "launcherRecommended": defaults.launcher.recommended.map(|v| v.to_string()),
@@ -95,6 +99,13 @@ async fn payload(
             /* The environment alone already sits below the floor: Reset
                won't clear that, only a restart without the variables. */
             "floorOverriddenByEnvironment": defaults.launcher.floor_overridden(),
+        },
+        /* Who may open the panel from Hydra, with names where this server
+           knows the account. The environment's are fixed here. */
+        "admins": {
+            "environment": admin_refs(state, &current.env_admin_users).await?,
+            "panel": admin_refs(state, &current.admin_users).await?,
+            "passwordEnabled": !state.config.admin_password.is_empty(),
         },
         "overrides": overrides.iter().map(|(key, value, updated_at)| json!({
             "key": key,
@@ -111,10 +122,104 @@ async fn payload(
     })))
 }
 
+/// Admin ids with the names this server knows them by.
+async fn admin_refs(state: &AppState, ids: &[String]) -> ApiResult<Vec<Value>> {
+    let mut refs = Vec::with_capacity(ids.len());
+    for id in ids {
+        let row =
+            sqlx::query("SELECT display_name, username, profile_image_url FROM users WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&state.pool)
+                .await?;
+
+        refs.push(json!({
+            "id": id,
+            "known": row.is_some(),
+            "displayName": row.as_ref().map(|row| row.get::<String, _>("display_name")),
+            "username": row.as_ref().and_then(|row| row.get::<Option<String>, _>("username")),
+            "profileImageUrl": row
+                .as_ref()
+                .and_then(|row| row.get::<Option<String>, _>("profile_image_url")),
+        }));
+    }
+    Ok(refs)
+}
+
+/// The panel's admin list as the operator typed it, as ids.
+///
+/// Admins are matched by official user id only — a username can be given up
+/// and registered again by someone else. So each entry is resolved here,
+/// once, while the operator is looking:
+///
+/// * an id already on either list, or of an account this server knows, is
+///   kept as it is;
+/// * otherwise a username (case-insensitive, an `@` in front is fine) of an
+///   account this server knows becomes that account's id;
+/// * anything else is refused: the account has to have used this server once
+///   (or be named by id in `HYDRA_ADMIN_USERS`), so a typo can't quietly
+///   produce an admin entry that matches nobody — or, later, somebody.
+///
+/// Ids in `HYDRA_ADMIN_USERS` are dropped: they are admins already.
+async fn resolve_admins(
+    state: &AppState,
+    current: &RuntimeSettings,
+    entries: &[String],
+) -> ApiResult<Vec<String>> {
+    let mut ids: Vec<String> = Vec::new();
+
+    for entry in entries.iter().flat_map(|entry| entry.split(',')) {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+
+        let listed = current.is_admin(entry);
+        let known_id: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE id = ?")
+            .bind(entry)
+            .fetch_optional(&state.pool)
+            .await?;
+
+        let id = if listed || known_id.is_some() {
+            entry.to_string()
+        } else {
+            let name = entry.trim_start_matches('@');
+            let matches: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM users WHERE username IS NOT NULL AND lower(username) = lower(?)",
+            )
+            .bind(name)
+            .fetch_all(&state.pool)
+            .await?;
+
+            match matches.as_slice() {
+                [id] => id.clone(),
+                [] => {
+                    return Err(ApiError::bad_request(format!(
+                        "No account called or with the id \"{entry}\" has used this server. \
+                         They need to sign in to it from Hydra once; then add them by username \
+                         or by the id on the Users screen."
+                    )))
+                }
+                _ => {
+                    return Err(ApiError::bad_request(format!(
+                        "More than one account on this server has been called \"{name}\". \
+                         Add the right one by the id on the Users screen."
+                    )))
+                }
+            }
+        };
+
+        if !current.env_admin_users.contains(&id) && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+
+    Ok(ids)
+}
+
 async fn get_settings(
     State(state): State<AppState>,
     _admin: AdminSession,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Peer(peer): Peer,
     headers: HeaderMap,
 ) -> ApiResult<Json<Value>> {
     payload(&state, &headers, peer).await
@@ -127,6 +232,9 @@ struct UpdateRequest {
     backups_per_game_limit: Option<u32>,
     auto_delete_saves: Option<bool>,
     allowed_users: Option<Vec<String>>,
+    /// Admin accounts, by id or by the username of an account this server
+    /// knows; see [`resolve_admins`].
+    admin_users: Option<Vec<String>>,
     /// Empty means "no minimum": the floor in `/capabilities`, and `/health`
     /// never warns.
     launcher_minimum: Option<String>,
@@ -182,11 +290,12 @@ fn requested_policy(current: Policy, request: &UpdateRequest) -> ApiResult<Optio
 
 /// Records the floor override being switched on, moved or switched off, so
 /// the history and webhooks see it. Unrelated saves record nothing.
-async fn record_floor_change(state: &AppState, before: Policy, after: Policy) {
+async fn record_floor_change(state: &AppState, by: &str, before: Policy, after: Policy) {
     if after.floor_overridden() && (!before.floor_overridden() || before.minimum != after.minimum) {
         crate::events::record(
             state,
             Event::admin(
+                by,
                 "admin.launcher.floor_overridden",
                 format!(
                     "Launcher floor overridden: minimum {} is below the safe {}",
@@ -213,6 +322,7 @@ async fn record_floor_change(state: &AppState, before: Policy, after: Policy) {
         crate::events::record(
             state,
             Event::admin(
+                by,
                 "admin.launcher.floor_restored",
                 format!(
                     "Launcher floor restored: minimum {} (floor {})",
@@ -234,13 +344,31 @@ async fn record_floor_change(state: &AppState, before: Policy, after: Policy) {
 /// environment defaults and applies them immediately.
 async fn update_settings(
     State(state): State<AppState>,
-    _admin: AdminSession,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    admin: AdminSession,
+    Peer(peer): Peer,
     headers: HeaderMap,
     Json(request): Json<UpdateRequest>,
 ) -> ApiResult<Json<Value>> {
-    let before = state.settings.read().await.launcher;
+    let settings_before = state.settings.read().await.clone();
+    let before = settings_before.launcher;
     let launcher_policy = requested_policy(before, &request)?;
+
+    let admin_users = match &request.admin_users {
+        Some(entries) => {
+            let ids = resolve_admins(&state, &settings_before, entries).await?;
+            if ids.is_empty()
+                && settings_before.env_admin_users.is_empty()
+                && state.config.admin_password.is_empty()
+            {
+                return Err(ApiError::bad_request(
+                    "That would leave nobody able to open the admin panel. Keep at least one \
+                     admin account, or set HYDRA_ADMIN_PASSWORD or HYDRA_ADMIN_USERS first.",
+                ));
+            }
+            Some(ids)
+        }
+        None => None,
+    };
 
     if let Some(limit) = request.backups_per_game_limit {
         if limit == 0 {
@@ -278,6 +406,12 @@ async fn update_settings(
     if let Some(users) = request.allowed_users {
         let normalized = store::parse_allowed_users(&users.join(","));
         store::set(&state.pool, store::ALLOWED_USERS, &normalized.join(",")).await?;
+    }
+
+    if let Some(ids) = &admin_users {
+        if *ids != settings_before.admin_users {
+            store::set(&state.pool, store::ADMIN_USERS, &ids.join(",")).await?;
+        }
     }
 
     /* The whole policy was checked above; only what it changes is stored, so
@@ -325,13 +459,15 @@ async fn update_settings(
     reload(&state).await;
 
     let current = state.settings.read().await.clone();
+    end_removed_sessions(&state, &settings_before, &current).await?;
     crate::events::record(
         &state,
-        Event::admin("admin.settings.updated", "Settings changed").detail(json!({
+        Event::admin(admin.actor(), "admin.settings.updated", "Settings changed").detail(json!({
             "maxBytesPerUser": current.max_bytes_per_user,
             "backupsPerGameLimit": current.backups_per_game_limit,
             "autoDeleteSaves": current.auto_delete_saves,
             "allowedUsers": current.allowed_users,
+            "adminUsers": current.admin_users,
             "launcherMinimum": current.launcher.minimum.to_string(),
             "launcherRecommended": current.launcher.recommended.map(|v| v.to_string()),
             "launcherAllowBelowFloor": current.launcher.allow_below_floor,
@@ -339,36 +475,134 @@ async fn update_settings(
     )
     .await;
 
-    record_floor_change(&state, before, current.launcher).await;
+    record_floor_change(&state, &admin.actor(), before, current.launcher).await;
+    record_admin_change(&state, &admin.actor(), &settings_before, &current).await;
 
     payload(&state, &headers, peer).await
 }
 
 /// DELETE /admin/api/settings — clears every override, back to env values.
+/// The admin list is kept: who holds the keys is changed on purpose, one
+/// account at a time, never as a side effect of resetting the quota — and on
+/// a server with no password it is the only way into the panel.
 async fn reset_settings(
     State(state): State<AppState>,
-    _admin: AdminSession,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    admin: AdminSession,
+    Peer(peer): Peer,
     headers: HeaderMap,
 ) -> ApiResult<Json<Value>> {
-    let before = state.settings.read().await.launcher;
+    let settings_before = state.settings.read().await.clone();
+    let before = settings_before.launcher;
 
-    store::clear(&state.pool).await?;
+    store::clear_except(&state.pool, &[store::ADMIN_USERS]).await?;
     reload(&state).await;
 
     crate::events::record(
         &state,
         Event::admin(
+            admin.actor(),
             "admin.settings.reset",
             "Settings reset to the environment values",
         ),
     )
     .await;
 
-    let after = state.settings.read().await.launcher;
-    record_floor_change(&state, before, after).await;
+    let current = state.settings.read().await.clone();
+    record_floor_change(&state, &admin.actor(), before, current.launcher).await;
 
     payload(&state, &headers, peer).await
+}
+
+/// Ends the admin sessions of every account that was an admin before a save
+/// and isn't after it, so putting one back later doesn't revive its old
+/// cookies (see [`super::session::end_sessions`]).
+async fn end_removed_sessions(
+    state: &AppState,
+    before: &RuntimeSettings,
+    after: &RuntimeSettings,
+) -> ApiResult<()> {
+    let removed: Vec<&str> = before
+        .env_admin_users
+        .iter()
+        .chain(&before.admin_users)
+        .filter(|id| !after.is_admin(id))
+        .map(String::as_str)
+        .collect();
+    super::session::end_sessions(state, &removed).await
+}
+
+/// Records admin accounts being added or removed on their own, so the
+/// history shows who handed out (or took away) the keys, and webhooks can
+/// alert on it.
+async fn record_admin_change(
+    state: &AppState,
+    by: &str,
+    before: &RuntimeSettings,
+    after: &RuntimeSettings,
+) {
+    let added: Vec<&String> = after
+        .admin_users
+        .iter()
+        .filter(|id| !before.admin_users.contains(id))
+        .collect();
+    let removed: Vec<&String> = before
+        .admin_users
+        .iter()
+        .filter(|id| !after.admin_users.contains(id))
+        .collect();
+    if added.is_empty() && removed.is_empty() {
+        return;
+    }
+
+    let summary = match (added.len(), removed.len()) {
+        (0, n) => format!("Removed {n} admin account(s)"),
+        (n, 0) => format!("Added {n} admin account(s)"),
+        (a, r) => format!("Added {a} and removed {r} admin account(s)"),
+    };
+    crate::events::record(
+        state,
+        Event::admin(by, "admin.admins.updated", summary)
+            .detail(json!({ "added": added, "removed": removed, "adminUsers": after.admin_users }))
+            .warning(),
+    )
+    .await;
+}
+
+/// Takes a deleted account off the panel's admin list, so it is not an
+/// admin again if it ever signs in to this server anew. Refuses (before
+/// anything is deleted) when it is the last way into the panel.
+pub(super) async fn check_admin_removable(state: &AppState, id: &str) -> ApiResult<()> {
+    let settings = state.settings.read().await;
+    let others = settings
+        .env_admin_users
+        .iter()
+        .chain(&settings.admin_users)
+        .any(|admin| admin != id);
+    if settings.is_admin(id) && !others && state.config.admin_password.is_empty() {
+        return Err(ApiError::bad_request(
+            "This is the only admin account, and with no HYDRA_ADMIN_PASSWORD nobody could \
+             open the admin panel again. Add another admin first.",
+        ));
+    }
+    Ok(())
+}
+
+/// See [`check_admin_removable`]; call it first.
+pub(super) async fn remove_deleted_admin(state: &AppState, by: &str, id: &str) -> ApiResult<()> {
+    let before = state.settings.read().await.clone();
+    if before.admin_users.iter().any(|admin| admin == id) {
+        let kept: Vec<&str> = before
+            .admin_users
+            .iter()
+            .map(String::as_str)
+            .filter(|admin| *admin != id)
+            .collect();
+        store::set(&state.pool, store::ADMIN_USERS, &kept.join(",")).await?;
+        reload(state).await;
+        let after = state.settings.read().await.clone();
+        record_admin_change(state, by, &before, &after).await;
+    }
+    super::session::end_sessions(state, &[id]).await
 }
 
 async fn reload(state: &AppState) {

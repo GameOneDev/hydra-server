@@ -301,7 +301,13 @@ function activityRow(entry) {
               href: `#/users/${encodeURIComponent(entry.user.id)}`,
               text: entry.user.displayName || entry.user.id,
             })
-          : h("span", { class: "strong", text: entry.actor ?? "server" }),
+          : entry.actorUser?.id
+            ? h("a", {
+                class: "strong truncate",
+                href: `#/users/${encodeURIComponent(entry.actorUser.id)}`,
+                text: entry.actorUser.displayName || entry.actorUser.id,
+              })
+            : h("span", { class: "strong", text: entry.actor ?? "server" }),
         entry.severity !== "info" ? pill(entry.severity, SEVERITY_TONE[entry.severity]) : null,
       ),
       h("span", { class: "small truncate", text: entry.summary }),

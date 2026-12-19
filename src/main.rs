@@ -97,8 +97,16 @@ async fn main() {
         .await
         .expect("failed to run migrations");
 
-    if config.admin_password.is_empty() {
-        tracing::warn!("HYDRA_ADMIN_PASSWORD not set — admin panel is disabled");
+    if config.admin_password.is_empty() && config.admin_users.is_empty() {
+        tracing::warn!(
+            "neither HYDRA_ADMIN_PASSWORD nor HYDRA_ADMIN_USERS is set — the admin panel is \
+             disabled unless admin accounts were added from it earlier"
+        );
+    } else if config.admin_password.is_empty() {
+        tracing::info!(
+            "HYDRA_ADMIN_PASSWORD not set — the admin panel opens only from the launcher, \
+             for the accounts in HYDRA_ADMIN_USERS"
+        );
     }
 
     let bind = config.bind.clone();
@@ -131,6 +139,7 @@ async fn main() {
         login_guard: Arc::new(RwLock::new(Default::default())),
         running_tasks: Arc::new(std::sync::Mutex::new(Default::default())),
         presence: Arc::new(RwLock::new(Default::default())),
+        admin_links: Default::default(),
     };
 
     schedule::spawn(app_state.clone());
@@ -461,6 +470,9 @@ fn capabilities_body(policy: &launcher::Policy) -> Json<serde_json::Value> {
             "hidden-games",
             "achievements-combined",
             "screenshots-hd",
+            // `/profile/server-admin`: an admin account opens `/admin` from
+            // the launcher with no password.
+            ADMIN_PANEL,
             // The 5.x launcher's contract: the fixes it depends on, which
             // came in one release (5.0.1). The launcher holds cloud saves,
             // emulation saves, download sources and souvenirs back from a
@@ -477,6 +489,10 @@ fn capabilities_body(policy: &launcher::Policy) -> Json<serde_json::Value> {
 /// synced without a game key are repaired, the profile list is filled from
 /// the catalogue, and an achievement reset takes `removeSouvenirs`.
 const LAUNCHER_5: &str = "launcher-5";
+
+/// The launcher may ask `/profile/server-admin` whether its account is an
+/// admin here, and trade its token for a one-time `/admin/auth/{code}` link.
+const ADMIN_PANEL: &str = "admin-panel";
 
 #[cfg(test)]
 mod capabilities_tests {
@@ -520,5 +536,15 @@ mod capabilities_tests {
             .map(|f| f.as_str().unwrap())
             .collect();
         assert!(features.contains(&"launcher-5"));
+    }
+
+    #[test]
+    fn the_admin_panel_handoff_is_advertised() {
+        let body = super::capabilities_body(&policy()).0;
+        assert!(body["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature == "admin-panel"));
     }
 }

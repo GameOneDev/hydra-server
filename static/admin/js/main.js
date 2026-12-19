@@ -10,12 +10,12 @@ import { api, events } from "/assets/shared/js/api.js";
 import { register, current, start, navigate } from "/assets/shared/js/router.js";
 import { createShell } from "/assets/admin/js/components/shell.js";
 import { openPalette } from "/assets/admin/js/components/palette.js";
-import { overview as loadOverview, invalidate } from "/assets/admin/js/store.js";
+import { overview as loadOverview, invalidate, store } from "/assets/admin/js/store.js";
 import { toast, skeleton } from "/assets/shared/js/components/ui.js";
 import { h } from "/assets/shared/js/dom.js";
 import { hideTip } from "/assets/shared/js/components/charts.js";
 
-import login from "/assets/admin/js/views/login.js";
+import login, { closedCard } from "/assets/admin/js/views/login.js";
 import overview from "/assets/admin/js/views/overview.js";
 import eventsView from "/assets/admin/js/views/events.js";
 import users from "/assets/admin/js/views/users.js";
@@ -50,9 +50,30 @@ let renderToken = 0;
    dies mid-use is worth interrupting the operator about. */
 let signedIn = false;
 
+/* Remembers, for this tab, that the last session came from the launcher — so
+   a reload after it was revoked says "reopen from Hydra", not "password". */
+const LAUNCHER_KEY = "hydra-admin-launcher-session";
+
+function rememberLauncher(launcher) {
+  try {
+    if (launcher) sessionStorage.setItem(LAUNCHER_KEY, "1");
+    else sessionStorage.removeItem(LAUNCHER_KEY);
+  } catch (_) {
+    /* storage off: the fallback is the password form */
+  }
+}
+
+function wasLauncher() {
+  try {
+    return sessionStorage.getItem(LAUNCHER_KEY) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
 async function boot() {
   try {
-    await api.get("/admin/api/session");
+    store.session = await api.get("/admin/api/session");
     showApp();
   } catch (error) {
     if (error.status === 403) {
@@ -65,20 +86,61 @@ async function boot() {
       );
       return;
     }
-    showLogin();
+    if (wasLauncher()) {
+      showEnded();
+      return;
+    }
+    await showLogin();
   } finally {
     app.removeAttribute("aria-busy");
   }
 }
 
-function showLogin() {
+async function showLogin() {
   signedIn = false;
-  app.replaceChildren(login.render({ onSuccess: showApp }));
+  store.session = null;
+  /* Which ways in the server offers; a failure means assume the password. */
+  const options = await api.get("/admin/api/login").catch(() => undefined);
+  app.replaceChildren(login.render({ onSuccess: signedInWithPassword, options }));
+}
+
+/** A launcher session ended: revoked, expired or signed out. The way back
+ *  is the launcher, never a password the account may not have. */
+async function showEnded() {
+  signedIn = false;
+  store.session = null;
+  const card = (action) =>
+    closedCard({
+      title: "Admin session ended",
+      message: "Your admin session ended — reopen the admin panel from Hydra.",
+      action,
+    });
+  app.replaceChildren(card());
+
+  /* A server that also has a password can offer it, for whoever has it. */
+  const options = await api.get("/admin/api/login").catch(() => undefined);
+  if (options?.password && !signedIn) {
+    app.replaceChildren(
+      card({
+        label: "Sign in with the admin password",
+        onClick: () => {
+          rememberLauncher(false);
+          showLogin();
+        },
+      }),
+    );
+  }
+}
+
+async function signedInWithPassword() {
+  store.session = await api.get("/admin/api/session").catch(() => null);
+  showApp();
 }
 
 function showApp() {
   signedIn = true;
-  shell = createShell({ onSearch: openPalette });
+  rememberLauncher(store.session?.method === "launcher");
+  shell = createShell({ onSearch: openPalette, session: store.session, onSignedOut });
   app.replaceChildren(shell.root);
   start(renderRoute);
   refreshChrome();
@@ -146,8 +208,21 @@ async function renderRoute() {
   }
 }
 
+function onSignedOut() {
+  if (store.session?.method === "launcher") {
+    showEnded();
+    return;
+  }
+  rememberLauncher(false);
+  location.reload();
+}
+
 events.addEventListener("unauthorized", () => {
   if (!signedIn) return;
+  if (store.session?.method === "launcher") {
+    showEnded();
+    return;
+  }
   toast("Session expired — sign in again", "critical");
   showLogin();
 });

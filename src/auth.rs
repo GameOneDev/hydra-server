@@ -44,11 +44,11 @@ impl FromRequestParts<AppState> for CurrentUser {
 
         let user = resolve_user(state, &token).await?;
 
-        let allowed = state
-            .settings
-            .read()
-            .await
-            .user_allowed(&user.id, user.username.as_deref());
+        /* An admin is never shut out by the allow-list they may be editing. */
+        let allowed = {
+            let settings = state.settings.read().await;
+            settings.user_allowed(&user.id, user.username.as_deref()) || settings.is_admin(&user.id)
+        };
         if !allowed {
             return Err(ApiError::forbidden("user not allowed on this server"));
         }

@@ -173,9 +173,11 @@ impl Job {
     }
 }
 
-pub async fn run(state: &AppState, id: &str, trigger: &str) -> ApiResult<Value> {
+/// `by` is who the history records for anything the job writes under its own
+/// name — "system" for the scheduler, the admin session's actor for Run now.
+pub async fn run(state: &AppState, id: &str, trigger: &str, by: &str) -> ApiResult<Value> {
     match id {
-        BACKUP => backup(state, trigger).await,
+        BACKUP => backup(state, trigger, by).await,
         "sweep-pending" => sweep_pending(state).await,
         "gc-blobs" => gc_blobs(state).await,
         "delete-retained-versions" => delete_retained_versions(state).await,
@@ -187,8 +189,8 @@ pub async fn run(state: &AppState, id: &str, trigger: &str) -> ApiResult<Value> 
     }
 }
 
-async fn backup(state: &AppState, trigger: &str) -> ApiResult<Value> {
-    let backup = crate::backup::create(state, trigger)
+async fn backup(state: &AppState, trigger: &str, by: &str) -> ApiResult<Value> {
+    let backup = crate::backup::create_by(state, trigger, by)
         .await
         .map_err(ApiError::internal)?;
 

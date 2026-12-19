@@ -58,8 +58,8 @@ async fn list(State(state): State<AppState>, _admin: AdminSession) -> ApiResult<
     })))
 }
 
-async fn create(State(state): State<AppState>, _admin: AdminSession) -> ApiResult<Json<Value>> {
-    let backup = backup::create(&state, "manual")
+async fn create(State(state): State<AppState>, admin: AdminSession) -> ApiResult<Json<Value>> {
+    let backup = backup::create_by(&state, "manual", &admin.actor())
         .await
         .map_err(ApiError::internal)?;
 
@@ -72,7 +72,7 @@ async fn create(State(state): State<AppState>, _admin: AdminSession) -> ApiResul
 /// trouble, so it must not need any other tool to work.
 async fn download(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(name): Path<String>,
 ) -> ApiResult<Response> {
     let path = backup::path_for(&state, &name)
@@ -86,6 +86,7 @@ async fn download(
     crate::events::record(
         &state,
         Event::admin(
+            admin.actor(),
             "admin.backup.downloaded",
             format!("Downloaded backup {name}"),
         )
@@ -112,10 +113,10 @@ async fn download(
 /// safety backup first regardless, so even a mistaken restore is reversible.
 async fn restore(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(name): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let report = backup::restore(&state, &name)
+    let report = backup::restore(&state, &name, &admin.actor())
         .await
         .map_err(ApiError::bad_request)?;
 
@@ -137,14 +138,14 @@ async fn restore(
 /// POST /admin/api/backups/upload — accept a backup file taken elsewhere.
 async fn upload(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<Value>> {
     if body.is_empty() {
         return Err(ApiError::bad_request("no file received"));
     }
 
-    let stored = backup::store_upload(&state, &body)
+    let stored = backup::store_upload(&state, &body, &admin.actor())
         .await
         .map_err(ApiError::bad_request)?;
 
@@ -155,7 +156,7 @@ async fn upload(
 
 async fn remove(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(name): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let path = backup::path_for(&state, &name)
@@ -167,8 +168,12 @@ async fn remove(
 
     crate::events::record(
         &state,
-        Event::admin("admin.backup.deleted", format!("Deleted backup {name}"))
-            .detail(json!({ "name": name })),
+        Event::admin(
+            admin.actor(),
+            "admin.backup.deleted",
+            format!("Deleted backup {name}"),
+        )
+        .detail(json!({ "name": name })),
     )
     .await;
 

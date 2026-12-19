@@ -35,6 +35,12 @@ pub struct RuntimeSettings {
     pub allowed_users: Vec<String>,
     /// Which launchers are asked to update; see [`crate::launcher::Policy`].
     pub launcher: crate::launcher::Policy,
+    /// Admin accounts from `HYDRA_ADMIN_USERS`: official user ids, exactly as
+    /// the official API reports them. The panel cannot remove these, so a
+    /// panel edit can never lock the operator out.
+    pub env_admin_users: Vec<String>,
+    /// Admin accounts added from the panel, on top of the environment's.
+    pub admin_users: Vec<String>,
 }
 
 impl RuntimeSettings {
@@ -50,7 +56,26 @@ impl RuntimeSettings {
                 recommended: config.launcher_recommended,
                 allow_below_floor: config.launcher_allow_below_floor,
             },
+            env_admin_users: config.admin_users.clone(),
+            admin_users: Vec::new(),
         }
+    }
+
+    /// Whether this official user id may open the admin panel. Ids only, and
+    /// compared exactly: a username can be given up and registered again by
+    /// someone else, an id can't.
+    pub fn is_admin(&self, id: &str) -> bool {
+        !id.is_empty()
+            && self
+                .env_admin_users
+                .iter()
+                .chain(&self.admin_users)
+                .any(|admin| admin == id)
+    }
+
+    /// Whether any account at all may open the panel from the launcher.
+    pub fn has_admins(&self) -> bool {
+        !self.env_admin_users.is_empty() || !self.admin_users.is_empty()
     }
 
     pub fn user_allowed(&self, id: &str, username: Option<&str>) -> bool {
@@ -91,4 +116,7 @@ pub struct AppState {
     /// only: the database keeps the durable answer, this keeps the hot path
     /// off it.
     pub presence: Arc<RwLock<HashMap<String, DateTime<Utc>>>>,
+    /// One-time codes the launcher trades for an admin session; see
+    /// [`crate::admin::AdminLinks`].
+    pub admin_links: Arc<crate::admin::AdminLinks>,
 }

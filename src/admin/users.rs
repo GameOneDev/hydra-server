@@ -80,6 +80,7 @@ fn user_json(state: &AppState, row: &sqlx::sqlite::SqliteRow, defaults: &Runtime
         "profileImageUrl": row.get::<Option<String>, _>("profile_image_url"),
         "bannerUrl": banner_url(state, row.get("banner_key")),
         "isBlocked": row.get::<i64, _>("is_blocked") != 0,
+        "isAdmin": defaults.is_admin(&row.get::<String, _>("id")),
         "createdAt": row.get::<String, _>("created_at"),
         "lastSeenAt": row.get::<String, _>("last_seen_at"),
         "launcherVersion": row.get::<Option<String>, _>("launcher_version"),
@@ -422,7 +423,7 @@ struct BlockRequest {
 
 async fn set_blocked(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
     Json(payload): Json<BlockRequest>,
 ) -> ApiResult<Json<Value>> {
@@ -436,6 +437,12 @@ async fn set_blocked(
         return Err(ApiError::not_found("user not found"));
     }
 
+    /* A blocked admin is out of the panel now, and stays out of it with the
+    same cookie when unblocked. */
+    if payload.blocked {
+        super::session::end_sessions(&state, &[&id]).await?;
+    }
+
     /* Blocked users may still have a cached token — drop the cache so the
     block applies within seconds, not minutes. */
     state.token_cache.write().await.clear();
@@ -443,6 +450,7 @@ async fn set_blocked(
     crate::events::record(
         &state,
         Event::admin(
+            admin.actor(),
             if payload.blocked {
                 "admin.user.blocked"
             } else {
@@ -470,7 +478,7 @@ async fn set_blocked(
 /// setting one, and the panel never has to send a delete.
 async fn set_limits(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
     Json(overrides): Json<Overrides>,
 ) -> ApiResult<Json<Value>> {
@@ -490,6 +498,7 @@ async fn set_limits(
     crate::events::record(
         &state,
         Event::admin(
+            admin.actor(),
             "admin.user.limits",
             if overrides.any() {
                 "Changed a user's limits"
@@ -533,7 +542,7 @@ struct PurgeRequest {
 /// say how much space the operation actually recovered.
 async fn purge(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
     Json(payload): Json<PurgeRequest>,
 ) -> ApiResult<Json<Value>> {
@@ -620,6 +629,7 @@ async fn purge(
     crate::events::record(
         &state,
         Event::admin(
+            admin.actor(),
             "admin.user.purged",
             format!("Purged {} for a user", purged.join(", ")),
         )
@@ -721,7 +731,7 @@ async fn purge_artwork(state: &AppState, user_id: &str) -> ApiResult<()> {
 /// that one account's own data.
 async fn portal_link(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let user: Option<(String, String)> =
@@ -736,6 +746,7 @@ async fn portal_link(
     crate::events::record(
         &state,
         Event::admin(
+            admin.actor(),
             "admin.user.portal_link",
             format!("Created a portal sign-in link for {display_name}"),
         )
@@ -753,7 +764,7 @@ async fn portal_link(
 /// DELETE /admin/api/users/{id} — the account and everything it owns.
 async fn delete_user(
     State(state): State<AppState>,
-    _admin: AdminSession,
+    admin: AdminSession,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let exists: Option<String> = sqlx::query_scalar("SELECT id FROM users WHERE id = ?")
@@ -763,6 +774,7 @@ async fn delete_user(
     if exists.is_none() {
         return Err(ApiError::not_found("user not found"));
     }
+    super::settings::check_admin_removable(&state, &id).await?;
 
     let freed = storage::used_bytes(&state, &id).await?;
 
@@ -836,12 +848,21 @@ async fn delete_user(
     state.token_cache.write().await.clear();
     tracing::info!("admin: deleted user {id} ({freed} bytes freed)");
 
+    /* Off the panel's admin list too: if they sign in to this server again
+    later, the account is new and not an admin. (One from HYDRA_ADMIN_USERS
+    stays an admin while the environment names it.) */
+    super::settings::remove_deleted_admin(&state, &admin.actor(), &id).await?;
+
     crate::events::record(
         &state,
-        Event::admin("admin.user.deleted", format!("Deleted the account {id}"))
-            .about(&id)
-            .size(freed)
-            .critical(),
+        Event::admin(
+            admin.actor(),
+            "admin.user.deleted",
+            format!("Deleted the account {id}"),
+        )
+        .about(&id)
+        .size(freed)
+        .critical(),
     )
     .await;
 

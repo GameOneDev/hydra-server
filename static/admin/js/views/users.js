@@ -43,6 +43,7 @@ export default {
               "div",
               { class: "row wrap", style: { gap: "6px" } },
               row.isBlocked ? pill("blocked", "critical") : pill("active", "good"),
+              row.isAdmin ? pill("admin", "accent") : null,
               row.limits?.customised ? pill("custom limits", "accent") : null,
             ),
         },

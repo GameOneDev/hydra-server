@@ -88,9 +88,11 @@ pub fn path_for(state: &AppState, name: &str) -> Option<PathBuf> {
     is_valid_name(name).then(|| state.config.backup_dir().join(name))
 }
 
-/// Writes a new backup and prunes the oldest beyond the keep limit.
-pub async fn create(state: &AppState, reason: &str) -> Result<Backup, String> {
-    create_keeping(state, reason, None).await
+/// Writes a new backup and prunes the oldest beyond the keep limit. `by` is
+/// the history's actor for it: "system" for the scheduler, otherwise the admin
+/// session's (see [`crate::admin::AdminSession::actor`]).
+pub async fn create_by(state: &AppState, reason: &str, by: &str) -> Result<Backup, String> {
+    create_keeping(state, reason, None, by).await
 }
 
 /// `protect` names a backup the prune must not touch — the pre-restore backup
@@ -100,6 +102,7 @@ async fn create_keeping(
     state: &AppState,
     reason: &str,
     protect: Option<&str>,
+    by: &str,
 ) -> Result<Backup, String> {
     let dir = state.config.backup_dir();
     tokio::fs::create_dir_all(&dir)
@@ -144,6 +147,7 @@ async fn create_keeping(
     crate::events::record(
         state,
         Event::system("system.backup", format!("Database backed up to {name}"))
+            .actor(by)
             .detail(json!({ "name": name, "bytes": bytes, "reason": reason, "pruned": pruned }))
             .size(bytes as i64),
     )
@@ -197,7 +201,9 @@ pub struct RestoreReport {
 /// can therefore leave rows whose bytes were already garbage collected, and
 /// files no row points at any more; the caller is told to run the integrity
 /// scan, which reconciles both directions.
-pub async fn restore(state: &AppState, name: &str) -> Result<RestoreReport, String> {
+///
+/// `by` is who asked, as the history records it.
+pub async fn restore(state: &AppState, name: &str, by: &str) -> Result<RestoreReport, String> {
     use sqlx::Connection;
 
     let path = path_for(state, name).ok_or_else(|| "invalid backup name".to_string())?;
@@ -209,7 +215,7 @@ pub async fn restore(state: &AppState, name: &str) -> Result<RestoreReport, Stri
 
     /* Before overwriting anything: a backup of what is about to be replaced.
     Restoring the wrong file should cost a click, not the server. */
-    let safety = create_keeping(state, "pre-restore", Some(name)).await?;
+    let safety = create_keeping(state, "pre-restore", Some(name), by).await?;
 
     let mut connection = state
         .pool
@@ -285,6 +291,7 @@ pub async fn restore(state: &AppState, name: &str) -> Result<RestoreReport, Stri
     crate::events::record(
         state,
         Event::admin(
+            by,
             "admin.backup.restored",
             format!("Restored the database from {name}"),
         )
@@ -396,7 +403,9 @@ const TABLE_QUERY: &str = "SELECT name FROM sqlite_master
 ///
 /// The case this exists for: the database is gone, the server came back with
 /// an empty one, and the only copy is on someone's laptop.
-pub async fn store_upload(state: &AppState, bytes: &[u8]) -> Result<Backup, String> {
+///
+/// `by` is who uploaded it, as the history records it.
+pub async fn store_upload(state: &AppState, bytes: &[u8], by: &str) -> Result<Backup, String> {
     if !bytes.starts_with(b"SQLite format 3\0") {
         return Err("that file isn't a SQLite database".to_string());
     }
@@ -426,9 +435,13 @@ pub async fn store_upload(state: &AppState, bytes: &[u8]) -> Result<Backup, Stri
 
     crate::events::record(
         state,
-        Event::admin("admin.backup.uploaded", format!("Uploaded backup {name}"))
-            .detail(json!({ "name": name }))
-            .size(bytes.len() as i64),
+        Event::admin(
+            by,
+            "admin.backup.uploaded",
+            format!("Uploaded backup {name}"),
+        )
+        .detail(json!({ "name": name }))
+        .size(bytes.len() as i64),
     )
     .await;
 

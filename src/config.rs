@@ -17,8 +17,13 @@ pub struct Config {
     /// Secret for signing storage URLs and admin sessions. Generated and
     /// persisted under the data dir when not provided.
     pub secret: String,
-    /// Password for the /admin panel. Panel is disabled when empty.
+    /// Password for the /admin panel. Password sign-in is off when empty; the
+    /// panel is still open to the admin accounts below, if there are any.
     pub admin_password: String,
+    /// Official Hydra user ids that may open the admin panel from the
+    /// launcher, with no password. Matched by id only (usernames can change
+    /// hands). Always admins: the panel can add more, never remove these.
+    pub admin_users: Vec<String>,
     /// Max total stored bytes per user (0 = unlimited).
     pub max_bytes_per_user: u64,
     /// Max save backups kept per game per user.
@@ -175,6 +180,7 @@ impl Config {
             .to_string(),
             secret,
             admin_password: env("HYDRA_ADMIN_PASSWORD", ""),
+            admin_users: crate::settings::parse_admin_users(&env("HYDRA_ADMIN_USERS", "")),
             max_bytes_per_user: env("HYDRA_MAX_BYTES_PER_USER", "0").parse().unwrap_or(0),
             backups_per_game_limit: env("HYDRA_BACKUPS_PER_GAME_LIMIT", "100")
                 .parse()
@@ -219,6 +225,7 @@ impl Config {
             official_api_url: String::new(),
             secret: "test-secret".to_string(),
             admin_password: String::new(),
+            admin_users: Vec::new(),
             max_bytes_per_user: 0,
             backups_per_game_limit: 100,
             auto_delete_saves: true,

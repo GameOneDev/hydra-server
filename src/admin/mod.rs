@@ -51,7 +51,7 @@ mod storage;
 mod users;
 mod webhooks;
 
-pub use session::AdminSession;
+pub use session::{AdminLinks, AdminSession};
 
 pub fn router() -> Router<AppState> {
     Router::new()

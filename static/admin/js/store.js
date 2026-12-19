@@ -13,6 +13,8 @@ export const store = {
   overview: null,
   overviewAt: 0,
   settings: null,
+  /** `GET /admin/api/session`: who is signed in, and how. */
+  session: null,
 };
 
 export function subscribe(listener) {

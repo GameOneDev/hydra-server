@@ -117,9 +117,11 @@ impl Event {
             .about(user_id)
     }
 
-    /// An operator did something through the panel.
-    pub fn admin(kind: &'static str, summary: impl Into<String>) -> Self {
-        Self::new(kind, Category::Admin, summary).actor("admin")
+    /// An operator did something through the panel. `by` is who: `"admin"`
+    /// for the shared password, `"user:{id}"` for an admin account (see
+    /// [`crate::admin::AdminSession::actor`]).
+    pub fn admin(by: impl Into<String>, kind: &'static str, summary: impl Into<String>) -> Self {
+        Self::new(kind, Category::Admin, summary).actor(by)
     }
 
     pub fn auth(kind: &'static str, summary: impl Into<String>) -> Self {
@@ -283,6 +285,17 @@ pub fn row_json(row: &sqlx::sqlite::SqliteRow) -> Value {
             .and_then(|detail| serde_json::from_str::<Value>(&detail).ok()),
         "ip": row.get::<Option<String>, _>("ip"),
         "sizeBytes": row.get::<Option<i64>, _>("size_bytes"),
+        /* Who did it, when that is an account this server knows: an admin
+           account acting in the panel, or a launcher. */
+        "actorUser": row
+            .get::<Option<String>, _>("actor")
+            .and_then(|actor| actor.strip_prefix("user:").map(str::to_string))
+            .map(|id| serde_json::json!({
+                "id": id,
+                "displayName": row.get::<Option<String>, _>("actor_display_name"),
+                "username": row.get::<Option<String>, _>("actor_username"),
+                "profileImageUrl": row.get::<Option<String>, _>("actor_profile_image_url"),
+            })),
         "user": {
             "id": row.get::<Option<String>, _>("user_id"),
             "displayName": row.get::<Option<String>, _>("display_name"),
@@ -298,15 +311,19 @@ pub fn row_json(row: &sqlx::sqlite::SqliteRow) -> Value {
     })
 }
 
-/// The join every event listing needs: the subject user and the game, both
-/// optional because an event may refer to neither.
+/// The join every event listing needs: the subject user, the acting user
+/// (an actor of `user:{id}`) and the game, all optional because an event may
+/// refer to none of them.
 pub const EVENT_JOINS: &str = "
     FROM events e
     LEFT JOIN users u ON u.id = e.user_id
+    LEFT JOIN users au ON e.actor LIKE 'user:%' AND au.id = substr(e.actor, 6)
     LEFT JOIN game_metadata g ON g.shop = e.shop AND g.object_id = e.object_id";
 
 pub const EVENT_COLUMNS: &str = "
     e.*, u.display_name, u.username, u.profile_image_url,
+    au.display_name AS actor_display_name, au.username AS actor_username,
+    au.profile_image_url AS actor_profile_image_url,
     g.name AS game_name, g.cover_url AS game_cover_url";
 
 #[cfg(test)]
