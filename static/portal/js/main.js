@@ -95,7 +95,7 @@ function showApp(session) {
           "a",
           {
             class: "btn ghost",
-            href: "/connect",
+            href: "/",
             title: "Set up a Hydra launcher to use this server",
           },
           icon("external", 14),

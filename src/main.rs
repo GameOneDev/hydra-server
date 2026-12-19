@@ -9,13 +9,13 @@ mod client_ip;
 mod cloud_saves;
 mod combined_achievements;
 mod config;
-mod connect;
 mod emulation;
 mod error;
 mod events;
 mod games;
 mod hd_screenshots;
 mod hidden_games;
+mod home;
 mod images;
 mod jobs;
 mod launcher;
@@ -394,7 +394,7 @@ fn router(_state: AppState) -> Router<AppState> {
         .merge(assets::router())
         .merge(admin::router())
         .merge(portal::router())
-        .merge(connect::router())
+        .merge(home::router())
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
 }
