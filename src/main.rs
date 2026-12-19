@@ -9,6 +9,7 @@ mod client_ip;
 mod cloud_saves;
 mod combined_achievements;
 mod config;
+mod connect;
 mod emulation;
 mod error;
 mod events;
@@ -393,6 +394,7 @@ fn router(_state: AppState) -> Router<AppState> {
         .merge(assets::router())
         .merge(admin::router())
         .merge(portal::router())
+        .merge(connect::router())
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
 }
