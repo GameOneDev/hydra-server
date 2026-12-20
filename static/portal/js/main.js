@@ -92,6 +92,16 @@ function showApp(session) {
         ),
         h("span", { class: "spacer" }),
         h(
+          "a",
+          {
+            class: "btn ghost",
+            href: "/",
+            title: "Set up a Hydra launcher to use this server",
+          },
+          icon("external", 14),
+          h("span", { text: "Connect a launcher" }),
+        ),
+        h(
           "div",
           { class: "identity" },
           avatar(user),

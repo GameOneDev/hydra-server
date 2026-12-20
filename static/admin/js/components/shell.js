@@ -143,6 +143,14 @@ export function createShell({ onSearch }) {
         h("span", { text: `v${data?.server?.version ?? "?"}` }),
         h("span", { text: `up ${fmt.duration(data?.server?.uptimeSeconds ?? 0)}` }),
         h("span", { class: "truncate", title: data?.server?.publicUrl ?? "", text: data?.server?.publicUrl ?? "" }),
+        // the homepage: its button sets a launcher up (hydra#64)
+        h("a", {
+          href: "/",
+          target: "_blank",
+          rel: "noopener",
+          title: "Share this page with players: its button sets Hydra up to use this server",
+          text: "Launcher setup link",
+        }),
       );
     },
   };

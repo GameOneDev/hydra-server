@@ -70,9 +70,20 @@ The `docker-compose.yml` file uses a Docker named volume for storage by default.
 You can also remove the `volumes:` block at the bottom of the compose file if you do this.
 
 Then, in a launcher patched with self-hosted cloud support:
-**Settings → Integrations → Self-hosted cloud storage** → enter your server URL
+**Settings → Self-hosted cloud storage** (4.4.x: **Settings → Integrations →
+Self-hosted cloud storage**) → enter your server URL
 and save. Cloud save / achievement sync features unlock immediately; no
 subscription needed.
+
+Or open the server's address (`HYDRA_SERVER_PUBLIC_URL`) in a browser on that
+computer and press **Add to Hydra** (fork 5.x launchers). The homepage's button is a
+`hydralauncher://self-hosted?url=…` link: the launcher opens that setting with
+your server filled in and tests it, and the player presses Save. The link never
+saves on its own, so nobody's saves can be moved to a server they didn't choose
+by clicking it. So to set up someone else's launcher, just send them the
+server's address. The page also shows the address to paste by hand, for
+launchers too old for the button. It needs no sign-in, shows nothing but the
+public URL, and links to the user portal and admin panel when they are on.
 
 ### Configuration (environment variables)
 
@@ -486,6 +497,7 @@ Implements the endpoints the launcher routes to a self-hosted cloud server:
 - `GET /health` — always `200`; `status` is `"ok"`, or an update notice for a
   launcher older than the minimum (see [Launcher versions](#launcher-versions))
 - `GET /capabilities` — version, launcher versions and feature list (see below)
+- `GET /` — the homepage, with the *Add to Hydra* button (see [Running](#running))
 - `GET /metrics` — Prometheus metrics (see Monitoring)
 
 ### Cloud Save V2
