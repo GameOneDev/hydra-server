@@ -5,7 +5,7 @@
 - Serve a homepage at `/`. Its *Add to Hydra* button (`hydralauncher://self-hosted?url=…`) opens the launcher's self-hosted settings with this server's public URL filled in and tested; the player still presses Save. It also shows the address to copy, and links the portal and admin panel. The admin sidebar and the portal link back to it.
 - Redesign the admin panel, the user portal and the homepage as one product: a calm neutral look in light and dark, game artwork where games are the subject, readable tables, and layouts that work on a phone.
 - Fix the panel and the portal rebuilding the whole page, and jumping to the top, whenever something was sorted, filtered, opened, saved or reloaded. Updates happen in place and keep the scroll position, the focus, open rows, typed text and unsaved edits; Back returns to where you were.
-- Ask before leaving *Settings*, a user's page, a webhook or a task with unsaved changes, also when signing out.
+- Ask before leaving *Settings*, a user's page, a webhook or a task with unsaved changes, also when signing out, reloading or closing the tab.
 - Name downloads from the panel and the portal after what is in them, like `Hades (Before the boss).tar`. They were saved under a long random token.
 - Open the portal's sign-in screen, with the reason, when a portal link has expired. It ended on a bare error.
 - Find users by their handle in *Saves* and *History*; the search only knew display names.

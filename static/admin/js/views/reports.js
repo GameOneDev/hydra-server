@@ -21,6 +21,25 @@ const STEP = 10;
 const LARGEST_PAGE = 200;
 const TOP_BAR = 64;
 
+/* How wide the pictures are for their height, by souvenir. A list whose frames
+   change once the pictures arrive can't return to where it was left. */
+const RATIO_STORE = "hydra.report-ratios";
+let ratios = {};
+try {
+  ratios = JSON.parse(sessionStorage.getItem(RATIO_STORE)) ?? {};
+} catch {
+  /* nothing was stored */
+}
+
+function keepRatio(id, ratio) {
+  ratios[id] = ratio;
+  try {
+    sessionStorage.setItem(RATIO_STORE, JSON.stringify(ratios));
+  } catch {
+    /* private mode: it lasts until the page is closed */
+  }
+}
+
 const REASONS = {
   hate: "Hate",
   sexual_content: "Sexual content",
@@ -201,7 +220,7 @@ function createCard(decide) {
       node.classList.remove("decided");
       node.dataset.id = data.souvenirId;
       picture.classList.toggle("none", !data.present);
-      if (!data.present) picture.style.aspectRatio = "";
+      picture.style.aspectRatio = (data.present && ratios[data.souvenirId]) || "";
       fill(
         about,
         userCell(data.owner),
@@ -222,7 +241,9 @@ function createCard(decide) {
   /* Most are 16:9, which the frame already is. A wider one gives back what it
      doesn't use; a taller one stays inside it. */
   const fit = (image) => {
-    picture.style.aspectRatio = Math.max(16 / 9, image.naturalWidth / image.naturalHeight);
+    const ratio = Math.max(16 / 9, image.naturalWidth / image.naturalHeight);
+    picture.style.aspectRatio = ratio;
+    keepRatio(card.data.souvenirId, ratio);
   };
 
   function show(data) {

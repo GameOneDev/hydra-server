@@ -123,7 +123,8 @@ const COLUMNS = [
     drop: 6,
     render: (row) => meter(row.share, { label: `${fmt.percent(row.share, 1)} of what all games take` }),
   },
-  { key: "storage", label: "Storage", sortable: true, num: true, width: 104, render: storedAndMore },
+  /* Wide enough for "59 minutes ago" below the size. */
+  { key: "storage", label: "Storage", sortable: true, num: true, width: 124, tight: 104, render: storedAndMore },
   { key: "playtime", label: "Playtime", sortable: true, num: true, width: 108, drop: 1, render: played },
   { key: "updated", label: "Last activity", sortable: true, width: 124, drop: 2, render: (row) => agoAndDay(row.lastAt) },
 ];

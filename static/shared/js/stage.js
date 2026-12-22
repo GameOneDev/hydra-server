@@ -51,11 +51,11 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
     try {
       await scene.load("open");
     } catch (error) {
-      if (next !== scene) return;
+      if (next !== scene) return scene.again;
       if (error.status === 401) return;
       scene.fail(error);
     }
-    if (next !== scene) return;
+    if (next !== scene) return scene.again;
 
     next = null;
     live?.leave();
@@ -88,7 +88,12 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
   async function refresh() {
     /* The screen on its way is the one that counts, and it may have asked
        before the change that called for this. */
-    if (next) return openWithPatience(next.route);
+    if (next) {
+      /* Whoever waits for the first opening waits for this one. */
+      const replaced = next;
+      replaced.again = openWithPatience(next.route);
+      return replaced.again;
+    }
     await live?.reload("refresh");
   }
 
@@ -112,12 +117,13 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
 
   /**
    * The question to answer before the current screen can go, or null: that of a
-   * drawer with unsaved edits, then the screen's own. `path` is where to, and
-   * `signal` takes the question back.
+   * drawer with unsaved edits, then the screen's own. `path` is where to, none
+   * for signing out, and `signal` takes the question back.
    */
   function mayLeave(path, signal) {
     const scene = live;
     if (!scene || scene.agreed || scene.path === path) return null;
+    if (scene.question) return scene.question;
     const ask = () =>
       scene.dirty()
         ? confirm({
@@ -130,7 +136,14 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
         : null;
     const drawer = askOverlays(signal);
     const answer = drawer ? drawer.then((sure) => sure && (ask() ?? true)) : ask();
-    return answer && answer.then((sure) => (scene.agreed = sure));
+    if (!answer) return null;
+    scene.question = answer.then((sure) => {
+      scene.question = null;
+      /* Signing out can fail, and then the screen is still there. */
+      scene.agreed = sure && path !== undefined;
+      return sure;
+    });
+    return scene.question;
   }
 
   /* The same for closing the tab, where the browser asks. */
@@ -146,8 +159,11 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
       node: null,
       header() {},
       dirty: () => false,
-      /* Whether losing the edits was agreed to. */
+      /* Whether losing the edits was agreed to, and the open question. */
       agreed: false,
+      question: null,
+      /* What opens in its place, when it had to start over. */
+      again: null,
       gone: false,
       failed: false,
     };

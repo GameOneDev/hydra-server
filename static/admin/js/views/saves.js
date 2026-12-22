@@ -133,7 +133,7 @@ export function savesTable(ctx, { showUser = true, showGame = true } = {}) {
         label: showGame ? "Game" : "Save",
         sortable: showGame,
         /* Room for the owner and the device next to the cover. */
-        min: showUser ? 244 : 208,
+        min: showUser && showGame ? 244 : 208,
         tight: 116,
         render: (row) => {
           /* The device goes first, so with a name there is one before it. */
@@ -147,7 +147,7 @@ export function savesTable(ctx, { showUser = true, showGame = true } = {}) {
           );
           return showGame
             ? gameCell(row.game, { sub: describe(row), more, fallback: row.kind === "emulation" ? "memory-stick" : undefined })
-            : twoLines(describe(row), null, { more });
+            : twoLines(h("span", { title: saveKind(row) }, describe(row)), null, { more });
         },
       },
       showUser ? { key: "user", label: "User", sortable: true, width: 176, drop: 2, render: (row) => userCell(row.user) } : null,

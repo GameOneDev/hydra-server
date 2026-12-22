@@ -33,8 +33,15 @@ let shown = { path: null, hash: null, at: 0 };
    a question about unsaved edits is open. */
 let here = 0;
 let turn = 0;
+/* An entry that has no number yet gets the time, which is far from every number
+   its neighbours can have: whether it lies ahead or behind isn't known. Closer
+   than this, two numbers tell how many steps apart they are. */
+const FAR = 200;
 /* While this is set, the scroll position isn't the current entry's own. */
 let moving = false;
+/* Where each entry was scrolled to, by number. The entry itself is written a
+   moment after the scrolling ends, which is too late for a quick Back. */
+const places = new Map();
 /* The open question, and whether the way back after it is still under way. */
 let asking = null;
 let returning = false;
@@ -88,6 +95,7 @@ export function navigate(to, { replace = false } = {}) {
       here += 1;
       history.pushState({ at: here, y: 0 }, "", hash);
     }
+    places.delete(here);
     return dispatch(0);
   });
 }
@@ -112,10 +120,14 @@ function leaving(hash, go) {
 
 /** Puts the address back after a question that was answered with staying. */
 function stay() {
-  returning = here !== shown.at;
-  if (returning) history.go(shown.at - here);
-  /* An address typed meanwhile took the place of the screen's own entry. */
-  else if (location.hash !== shown.hash) history.replaceState({ at: here, y: scrollY }, "", shown.hash);
+  const steps = shown.at - here;
+  returning = steps !== 0 && Math.abs(steps) < FAR;
+  if (returning) history.go(steps);
+  else if (steps) {
+    here += 1;
+    history.pushState({ at: here, y: scrollY }, "", shown.hash);
+    shown.at = here;
+  }
 }
 
 /**
@@ -166,14 +178,23 @@ async function dispatch(y) {
 /* The scroll position lives on the history entry itself, so it follows the
    entry through Back, Forward and a reload of the page. */
 function remember() {
-  if (!moving && here === shown.at) history.replaceState({ ...history.state, y: scrollY }, "");
+  if (note()) history.replaceState({ ...history.state, y: scrollY }, "");
 }
 
-/** Notes which entry the browser is on, and numbers one that is new: the first
- *  of all, or an address typed by hand. */
+/** Notes the scroll position, if it is the current entry's own. */
+function note() {
+  const own = !moving && here === shown.at;
+  if (own) places.set(here, scrollY);
+  return own;
+}
+
+const place = () => places.get(here) ?? history.state?.y ?? 0;
+
+/** Notes which entry the browser is on, and numbers one that isn't yet: the
+ *  first of all, an address typed by hand, or one from before the numbers. */
 function arrive() {
   const { at } = history.state ?? {};
-  here = at ?? (shown.path === null ? 0 : here + 1);
+  here = at ?? Date.now();
   if (at === undefined) history.replaceState({ ...history.state, at: here }, "");
 }
 
@@ -191,7 +212,7 @@ export function start({ onRoute, onQuery, mayLeave }) {
   if (!listening) listen();
   arrive();
   shown = { path: null, hash: null, at: here };
-  return dispatch(history.state?.y ?? 0);
+  return dispatch(place());
 }
 
 function listen() {
@@ -202,6 +223,7 @@ function listen() {
   addEventListener(
     "scroll",
     () => {
+      note();
       clearTimeout(timer);
       timer = setTimeout(remember, 150);
     },
@@ -237,7 +259,7 @@ function listen() {
     }
     /* Another step came in between on the way back to the screen that stays. */
     if (returning) return stay();
-    const go = () => dispatch(history.state?.y ?? 0);
+    const go = () => dispatch(place());
     if (back) go();
     else leaving(location.hash || "#/", go);
   };

@@ -369,9 +369,15 @@ function openEditor(ctx, seen, webhook) {
     ctx.refresh();
   };
 
+  const warnOnUnload = (event) => {
+    if (!saved && dirty()) event.preventDefault();
+  };
+  addEventListener("beforeunload", warnOnUnload);
+
   const close = openDrawer({
     title: webhook ? nameOf(webhook) : "Add webhook",
     subtitle: webhook ? `Webhook, added ${fmt.date(webhook.createdAt)}` : "It is on as soon as you add it",
+    onClose: () => removeEventListener("beforeunload", warnOnUnload),
     beforeClose: (signal) =>
       saved ||
       !dirty() ||
