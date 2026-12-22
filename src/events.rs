@@ -68,6 +68,14 @@ impl Severity {
     }
 }
 
+tokio::task_local! {
+    /// The scheduled task whose job is running, set around the job by
+    /// [`crate::schedule::run`]. Events recorded meanwhile name it in their
+    /// detail, under `task`, which is how a task's event trigger tells what its
+    /// own run wrote from the same event written on somebody else's behalf.
+    pub static RUNNING_TASK: String;
+}
+
 /// The longest title an event keeps. The history lists one event per line, so a
 /// title is a label: anything that needs a sentence goes in the description.
 const MAX_SUMMARY_CHARS: usize = 140;
@@ -215,6 +223,17 @@ impl Event {
             }
         }
     }
+
+    /// Names the scheduled task this event was recorded by, if one is running.
+    fn credit_running_task(&mut self) {
+        let Ok(task) = RUNNING_TASK.try_with(|task| Value::String(task.clone())) else {
+            return;
+        };
+
+        if let Value::Object(detail) = self.detail.get_or_insert_with(|| serde_json::json!({})) {
+            detail.entry("task").or_insert(task);
+        }
+    }
 }
 
 /// Writes the event and hands it to the webhook dispatcher.
@@ -223,6 +242,7 @@ impl Event {
 /// error because the log did not.
 pub async fn record(state: &AppState, mut event: Event) {
     event.normalize();
+    event.credit_running_task();
     let at = Utc::now().to_rfc3339();
 
     let detail = event.detail.as_ref().map(|detail| detail.to_string());

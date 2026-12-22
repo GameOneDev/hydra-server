@@ -280,7 +280,9 @@ pub async fn run(state: &AppState, id: &str, reason: Reason) -> ApiResult<Value>
     };
 
     let started = Utc::now();
-    let outcome = jobs::run(state, id, reason.kind()).await;
+    let outcome = crate::events::RUNNING_TASK
+        .scope(id.to_string(), jobs::run(state, id, reason.kind()))
+        .await;
     let finished = Utc::now();
 
     let (status, summary, detail) = match &outcome {
@@ -517,7 +519,7 @@ async fn asking_to_run(state: &AppState, task: &Task, now: DateTime<Utc>) -> Opt
                 if !gap_elapsed(last_run, *min_gap_minutes, now) {
                     None
                 } else {
-                    recent_event(state, kinds, last_run, now)
+                    recent_event(state, task.job.id, kinds, last_run, now)
                         .await
                         .map(Reason::Event)
                 }
@@ -581,15 +583,29 @@ async fn after_task(
     })
 }
 
+/// The newest event of the kinds a task listens for since its last run began.
+///
+/// What the task's own runs wrote doesn't count, neither the record of the run
+/// nor what the job logged on the way: `last_run_at` is when the run began, so
+/// those events are always newer, and a task listening to `system.` would start
+/// itself again for as long as the server is up. Another task's runs do count.
 async fn recent_event(
     state: &AppState,
+    id: &str,
     kinds: &[String],
     last_run: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Option<String> {
     let since = last_run.unwrap_or(now - Duration::seconds(TICK_SECONDS as i64 * 2));
 
-    let mut sql = String::from("SELECT kind, summary FROM events WHERE at > ?");
+    /* `IS` rather than `=`: an event with no detail names no task, and a NULL
+    here would drop it instead of keeping it. */
+    let mut sql = String::from(
+        "SELECT kind, summary FROM events
+          WHERE at > ?
+            AND NOT ((kind LIKE 'system.%' OR kind = 'admin.task.run')
+                     AND json_extract(detail, '$.task') IS ?)",
+    );
     if !kinds.is_empty() {
         let clauses = kinds
             .iter()
@@ -600,7 +616,7 @@ async fn recent_event(
     }
     sql.push_str(" ORDER BY at DESC LIMIT 1");
 
-    let mut query = sqlx::query(&sql).bind(since.to_rfc3339());
+    let mut query = sqlx::query(&sql).bind(since.to_rfc3339()).bind(id);
     for kind in kinds {
         query = query.bind(format!("{}%", escape_like(kind.trim())));
     }
@@ -1005,6 +1021,150 @@ mod tests {
         assert!(
             server.asking("sweep-pending").await.is_none(),
             "it swept two minutes ago; the gap says wait"
+        );
+    }
+
+    fn on_event(kinds: &[&str]) -> Vec<Trigger> {
+        vec![Trigger::OnEvent {
+            kinds: kinds.iter().map(|kind| kind.to_string()).collect(),
+            min_gap_minutes: 0,
+        }]
+    }
+
+    #[tokio::test]
+    async fn an_event_trigger_ignores_the_tasks_own_run() {
+        let server = TestServer::start().await;
+        server.set("vacuum", on_event(&["system."])).await;
+
+        run(&server.state, "vacuum", Reason::Event("a test".to_string()))
+            .await
+            .expect("the compaction");
+        assert_eq!(
+            server.asking("vacuum").await,
+            None,
+            "its own system.task.ran is not news to it"
+        );
+
+        crate::events::record(
+            &server.state,
+            Event::system("system.started", "Server started"),
+        )
+        .await;
+        let Some(Reason::Event(detail)) = server.asking("vacuum").await else {
+            panic!("a system event it didn't write was recorded");
+        };
+        assert!(detail.contains("system.started"), "{detail}");
+    }
+
+    #[tokio::test]
+    async fn an_event_trigger_still_hears_another_tasks_run() {
+        let server = TestServer::start().await;
+        server.set("vacuum", on_event(&["system."])).await;
+
+        run(&server.state, "vacuum", Reason::Event("a test".to_string()))
+            .await
+            .expect("the compaction");
+        run(&server.state, "clear-token-cache", Reason::Startup)
+            .await
+            .expect("the other task");
+
+        let Some(Reason::Event(detail)) = server.asking("vacuum").await else {
+            panic!("another task's run is an event like any other");
+        };
+        assert!(detail.contains("Clear the token cache"), "{detail}");
+    }
+
+    #[tokio::test]
+    async fn an_event_trigger_ignores_a_run_by_hand_and_a_failed_one() {
+        let server = TestServer::start().await;
+
+        for kinds in [&["admin."][..], &[][..]] {
+            server.set("vacuum", on_event(kinds)).await;
+            run(&server.state, "vacuum", Reason::Manual)
+                .await
+                .expect("the compaction");
+            assert_eq!(
+                server.asking("vacuum").await,
+                None,
+                "listening to {kinds:?}"
+            );
+        }
+
+        /* A file where the backup directory belongs is a backup that fails. */
+        std::fs::write(server.state.config.backup_dir(), b"in the way").expect("a stray file");
+        server.set("backup", on_event(&["system."])).await;
+        run(&server.state, "backup", Reason::Event("a test".to_string()))
+            .await
+            .expect_err("nowhere to write the backup");
+        assert_eq!(
+            server.asking("backup").await,
+            None,
+            "its own failure doesn't start it again"
+        );
+    }
+
+    /// Some jobs log what they did as they go, after the moment the run is
+    /// stamped with, so those events are newer than `last_run_at` too.
+    #[tokio::test]
+    async fn an_event_trigger_ignores_what_its_job_logged_on_the_way() {
+        let server = TestServer::start().await;
+        server.set("backup", on_event(&["system."])).await;
+        server.set("gc-blobs", on_event(&["system."])).await;
+
+        run(&server.state, "backup", Reason::Event("a test".to_string()))
+            .await
+            .expect("a backup");
+        assert_eq!(
+            server.asking("backup").await,
+            None,
+            "its own system.backup is not news to it"
+        );
+
+        for sql in [
+            "INSERT INTO users (id, display_name, created_at, last_seen_at)
+             VALUES ('alice', 'Alice', '2026-01-01T00:00:00+00:00',
+                     '2026-01-01T00:00:00+00:00')",
+            "INSERT INTO cloud_save_blobs (user_id, hash, size_in_bytes, created_at)
+             VALUES ('alice', 'orphan', 1, '2026-01-01T00:00:00+00:00')",
+        ] {
+            sqlx::query(sql)
+                .execute(&server.state.pool)
+                .await
+                .expect("a blob nothing references");
+        }
+        run(
+            &server.state,
+            "gc-blobs",
+            Reason::Event("a test".to_string()),
+        )
+        .await
+        .expect("the collection");
+        let collected: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE kind = 'system.gc'")
+                .fetch_one(&server.state.pool)
+                .await
+                .expect("the log");
+        assert_eq!(collected, 1, "the collection logged what it freed");
+        assert_eq!(
+            server.asking("gc-blobs").await,
+            None,
+            "nor its own system.gc"
+        );
+
+        assert!(
+            matches!(server.asking("backup").await, Some(Reason::Event(_))),
+            "but the backup hears the collection"
+        );
+
+        run(&server.state, "backup", Reason::Event("a test".to_string()))
+            .await
+            .expect("a backup");
+        crate::backup::create(&server.state, "manual")
+            .await
+            .expect("a backup from the Backups screen");
+        assert!(
+            matches!(server.asking("backup").await, Some(Reason::Event(_))),
+            "a backup taken outside the schedule is somebody else's event"
         );
     }
 
