@@ -99,6 +99,81 @@ fn body_for(format: &str, state: &AppState, event: &Event, at: &str) -> Value {
     }
 }
 
+/// What to call a webhook where others can read it: its label, or the host it
+/// goes to. The rest of a Discord or Slack address is what lets anyone post
+/// there, so it stays out of the history, the log, and the other webhooks that
+/// are sent both.
+pub fn display_name(label: &str, url: &str) -> String {
+    if !label.trim().is_empty() {
+        return label.trim().to_string();
+    }
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| "an unnamed address".to_string())
+}
+
+/// Why a delivery got no answer, without the address. reqwest's own message
+/// says only that sending failed; the cause is at the end of the chain.
+fn no_answer(err: &reqwest::Error) -> String {
+    if err.is_timeout() {
+        return format!("No answer within {TIMEOUT_SECONDS} seconds");
+    }
+    let mut cause: &dyn std::error::Error = err;
+    while let Some(source) = cause.source() {
+        cause = source;
+    }
+    if cause.is::<reqwest::Error>() {
+        return "No answer".to_string();
+    }
+    format!("No answer: {cause}")
+}
+
+/// Takes the addresses out of what earlier versions wrote to the history:
+/// "Webhook added for https://…" and the whole address in the detail.
+///
+/// Run at startup and after a restore, not as a migration: a backup can only be
+/// restored from the panel while its migrations match the server's, so a
+/// migration would cost every backup there is for a change of three texts.
+pub async fn forget_addresses(pool: &sqlx::SqlitePool) -> sqlx::Result<()> {
+    const KINDS: &str =
+        "kind IN ('admin.webhook.created', 'admin.webhook.updated', 'admin.webhook.deleted')";
+
+    let written: Vec<(i64, String)> = sqlx::query_as(&format!(
+        "SELECT id, summary FROM events WHERE {KINDS} AND summary LIKE 'Webhook % for %'"
+    ))
+    .fetch_all(pool)
+    .await?;
+
+    for (id, summary) in written {
+        /* "Webhook added: Sync for https://…" has a label, and is new. */
+        let Some((what, url)) = summary.split_once(" for ") else {
+            continue;
+        };
+        if !matches!(
+            what,
+            "Webhook added" | "Webhook updated" | "Webhook removed"
+        ) {
+            continue;
+        }
+        sqlx::query("UPDATE events SET summary = ? WHERE id = ?")
+            .bind(format!("{what}: {}", display_name("", url)))
+            .bind(id)
+            .execute(pool)
+            .await?;
+    }
+
+    sqlx::query(&format!(
+        "UPDATE events SET detail = json_remove(detail, '$.url')
+         WHERE {KINDS} AND CASE WHEN json_valid(detail)
+                                THEN json_type(detail, '$.url') IS NOT NULL ELSE 0 END"
+    ))
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
 fn sign(secret: &str, body: &str) -> String {
     let mut mac =
         Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts keys of any length");
@@ -162,7 +237,7 @@ async fn deliver(state: &AppState, hook: &Webhook, body: String) {
     let outcome = match request.body(body).send().await {
         Ok(response) if response.status().is_success() => Ok(response.status().as_u16()),
         Ok(response) => Err(format!("HTTP {}", response.status())),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(no_answer(&err)),
     };
 
     let now = chrono::Utc::now().to_rfc3339();
@@ -179,11 +254,7 @@ async fn deliver(state: &AppState, hook: &Webhook, body: String) {
         Err(error) => {
             tracing::warn!(
                 "webhook {} failed: {error}",
-                if hook.label.is_empty() {
-                    &hook.url
-                } else {
-                    &hook.label
-                }
+                display_name(&hook.label, &hook.url)
             );
             sqlx::query(
                 "UPDATE webhooks
@@ -239,8 +310,13 @@ pub async fn test(state: &AppState, id: &str) -> Result<Value, String> {
             let status = response.status();
             let ok = status.is_success();
             let _ = sqlx::query(
-                "UPDATE webhooks SET last_delivery_at = ?, last_status = ?,
-                    last_error = ?, failure_count = CASE WHEN ? THEN 0 ELSE failure_count + 1 END
+                /* A webhook that gave up keeps its count until it is switched
+                on again: the count is how the panel knows that it gave up
+                and wasn't switched off by hand. */
+                "UPDATE webhooks SET last_delivery_at = ?, last_status = ?, last_error = ?,
+                    failure_count = CASE WHEN NOT ? THEN failure_count + 1
+                                         WHEN enabled = 1 THEN 0
+                                         ELSE failure_count END
                  WHERE id = ?",
             )
             .bind(&now)
@@ -262,7 +338,7 @@ pub async fn test(state: &AppState, id: &str) -> Result<Value, String> {
             }))
         }
         Err(err) => {
-            let error = err.to_string();
+            let error = no_answer(&err);
             let _ = sqlx::query(
                 "UPDATE webhooks SET last_delivery_at = ?, last_status = 'failed',
                     last_error = ?, failure_count = failure_count + 1 WHERE id = ?",
@@ -292,6 +368,144 @@ mod tests {
             kinds: kinds.iter().map(|kind| (*kind).to_string()).collect(),
             min_severity: min,
         }
+    }
+
+    /// Whoever has a Discord or Slack address can post there.
+    #[test]
+    fn a_webhook_is_named_without_its_address() {
+        let url = "https://discord.com/api/webhooks/1/token";
+        assert_eq!(display_name("Alerts", url), "Alerts");
+        assert_eq!(display_name(" ", url), "discord.com");
+        assert_eq!(display_name("", "not a url"), "an unnamed address");
+    }
+
+    #[tokio::test]
+    async fn a_failed_delivery_says_why_and_not_where() {
+        let err = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post("http://127.0.0.1:1/token")
+            .send()
+            .await
+            .expect_err("nothing listens there");
+        let text = no_answer(&err);
+        assert!(text.starts_with("No answer: "), "{text}");
+        assert!(!text.contains("token"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn old_history_loses_the_addresses_and_nothing_else() {
+        let server = crate::testing::TestServer::start().await;
+        let url = "https://discord.com/api/webhooks/1/token";
+        let old = format!(r#"{{"id":"w","url":"{url}","format":"discord"}}"#);
+        for (id, kind, summary, detail) in [
+            (
+                1,
+                "created",
+                format!("Webhook added for {url}"),
+                Some(old.as_str()),
+            ),
+            (2, "updated", format!("Webhook updated for {url}"), None),
+            (
+                3,
+                "deleted",
+                format!("Webhook removed for {url}"),
+                Some("not json"),
+            ),
+            (
+                4,
+                "created",
+                "Webhook added: Mine".into(),
+                Some(r#"{"id":"w"}"#),
+            ),
+            (5, "updated", "Webhook updated: Alerts for ops".into(), None),
+        ] {
+            sqlx::query(
+                "INSERT INTO events (id, at, kind, category, summary, detail)
+                 VALUES (?, '2026', ?, 'admin', ?, ?)",
+            )
+            .bind(id)
+            .bind(format!("admin.webhook.{kind}"))
+            .bind(summary)
+            .bind(detail)
+            .execute(&server.state.pool)
+            .await
+            .expect("an event");
+        }
+
+        /* Twice, as two startups would. */
+        for _ in 0..2 {
+            forget_addresses(&server.state.pool)
+                .await
+                .expect("the clean-up");
+        }
+
+        let rows: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT summary, detail FROM events ORDER BY id")
+                .fetch_all(&server.state.pool)
+                .await
+                .expect("the history");
+        let rows: Vec<(&str, Option<&str>)> = rows
+            .iter()
+            .map(|(summary, detail)| (summary.as_str(), detail.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "Webhook added: discord.com",
+                    Some(r#"{"id":"w","format":"discord"}"#)
+                ),
+                ("Webhook updated: discord.com", None),
+                ("Webhook removed: discord.com", Some("not json")),
+                ("Webhook added: Mine", Some(r#"{"id":"w"}"#)),
+                ("Webhook updated: Alerts for ops", None),
+            ]
+        );
+    }
+
+    /// The panel tells a webhook that gave up from one that was switched off
+    /// by its count, so a passing test must not wipe it.
+    #[tokio::test]
+    async fn a_test_resets_the_count_only_of_a_webhook_that_is_on() {
+        let mut server = crate::testing::TestServer::start().await;
+        server.state.http = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new()
+            .route("/ok", axum::routing::post(|| async { "" }))
+            .route(
+                "/no",
+                axum::routing::post(|| async { axum::http::StatusCode::BAD_GATEWAY }),
+            );
+        let receiver = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        for (id, path, enabled, expected) in [
+            ("on", "ok", 1, 0),
+            ("on-failing", "no", 1, 6),
+            ("off", "ok", 0, 5),
+            ("off-failing", "no", 0, 6),
+        ] {
+            server
+                .execute(&format!(
+                    "INSERT INTO webhooks (id, label, url, format, kinds, min_severity, enabled,
+                                           failure_count, created_at)
+                     VALUES ('{id}', '', 'http://{address}/{path}', 'json', '[]', 'info',
+                             {enabled}, 5, '2026')"
+                ))
+                .await;
+            let answer = test(&server.state, id).await.expect("an answer");
+            assert_eq!(answer["ok"], path == "ok", "{id}");
+            let count: i64 = server
+                .scalar(&format!(
+                    "SELECT failure_count FROM webhooks WHERE id = '{id}'"
+                ))
+                .await;
+            assert_eq!(count, expected, "{id}");
+        }
+        receiver.abort();
     }
 
     #[test]

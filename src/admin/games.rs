@@ -22,25 +22,32 @@ pub fn router() -> Router<AppState> {
         .route("/admin/api/games/{shop}/{object_id}/refresh", post(refresh))
 }
 
-/// Every game this server knows anything about, with what it knows.
+/// Everything stored or recorded for a game, one row each, by what it is.
 ///
-/// A game earns a row from any kind of stored data — a save, a backup,
-/// playtime, artwork, achievements — so nothing is invisible just because it
-/// arrived through a less common route.
+/// Any of it earns the game a place in the list, the same tables as
+/// `games::KNOWN_GAME_IDS`, so nothing is invisible because it arrived through
+/// a less common route. Older versions and unfinished uploads bring no bytes:
+/// they share files with the save in use.
 const GAME_UNION: &str = "
-    SELECT user_id, shop, object_id, total_size_in_bytes AS bytes, 1 AS cloud_saves,
-           0 AS backups, 0 AS seconds, updated_at AS at
-      FROM cloud_save_snapshots WHERE status = 'committed'
+    SELECT CASE status WHEN 'committed' THEN 'cloudSaves' ELSE 'otherVersions' END AS kind,
+           user_id, shop, object_id,
+           CASE status WHEN 'committed' THEN total_size_in_bytes ELSE 0 END AS bytes,
+           0 AS seconds, updated_at AS at
+      FROM cloud_save_snapshots
     UNION ALL
-    SELECT user_id, shop, object_id, artifact_length_in_bytes, 0, 1, 0, created_at
+    SELECT 'backups', user_id, shop, object_id, artifact_length_in_bytes, 0, created_at
       FROM artifacts
     UNION ALL
-    SELECT user_id, shop, object_id, 0, 0, 0, seconds, updated_at FROM playtime_daily
+    SELECT 'emulationSaves', user_id, shop, object_id, artifact_length_in_bytes, 0, updated_at
+      FROM emulation_saves
     UNION ALL
-    SELECT user_id, shop, object_id, size_in_bytes, 0, 0, 0, updated_at FROM game_artwork
+    SELECT 'playtime', user_id, shop, object_id, 0, seconds, updated_at FROM playtime_daily
     UNION ALL
-    SELECT user_id, shop, object_id, 0, 0, 0, 0, updated_at
-      FROM game_achievements WHERE shop IS NOT NULL AND object_id IS NOT NULL
+    SELECT 'artwork', user_id, shop, object_id, size_in_bytes, 0, updated_at FROM game_artwork
+    UNION ALL
+    SELECT 'souvenirs', user_id, shop, object_id, size_in_bytes, 0, created_at FROM souvenirs
+    UNION ALL
+    SELECT 'achievements', user_id, shop, object_id, 0, 0, updated_at FROM game_achievements
 ";
 
 #[derive(Deserialize)]
@@ -67,7 +74,10 @@ async fn list(
 ) -> ApiResult<Json<Value>> {
     let paging = Paging::new(query.page, query.per_page);
 
-    let mut filters: Vec<String> = Vec::new();
+    let mut filters = vec![
+        "t.shop IS NOT NULL".to_string(),
+        "COALESCE(t.object_id, '') <> ''".to_string(),
+    ];
     let mut binds: Vec<String> = Vec::new();
     if let Some(pattern) = super::like_pattern(query.q.as_deref()) {
         binds.push(pattern);
@@ -80,17 +90,13 @@ async fn list(
         binds.push(shop.to_string());
         filters.push(format!("t.shop = ?{}", binds.len()));
     }
-    let where_clause = if filters.is_empty() {
-        "1 = 1".to_string()
-    } else {
-        filters.join(" AND ")
-    };
+    let where_clause = filters.join(" AND ");
 
     let grouped = format!(
         "SELECT t.shop, t.object_id, g.name AS game_name, g.cover_url AS game_cover_url,
                 g.fetched_at,
-                SUM(t.bytes) AS bytes, SUM(t.cloud_saves) AS cloud_saves,
-                SUM(t.backups) AS backups, SUM(t.seconds) AS seconds,
+                SUM(t.bytes) AS bytes, SUM(t.kind = 'cloudSaves') AS cloud_saves,
+                SUM(t.kind = 'backups') AS backups, SUM(t.seconds) AS seconds,
                 COUNT(DISTINCT t.user_id) AS players, MAX(t.at) AS last_at
          FROM ({GAME_UNION}) t
          LEFT JOIN game_metadata g ON g.shop = t.shop AND g.object_id = t.object_id
@@ -98,25 +104,27 @@ async fn list(
          GROUP BY t.shop, t.object_id"
     );
 
-    /* Total and how many of it the panel can only show as a raw shop id:
-    the screen says so in its own header rather than leaving the operator to
-    count warning pills a page at a time. */
+    /* Total, how many of it the panel can only show as a raw shop id (the
+    screen says so in its own header rather than leaving the operator to count
+    warning pills a page at a time), and how many of it take up space. */
     let count_sql = format!(
-        "SELECT COUNT(*), SUM(CASE WHEN {unresolved} THEN 1 ELSE 0 END) FROM ({grouped})",
+        "SELECT COUNT(*), SUM(CASE WHEN {unresolved} THEN 1 ELSE 0 END),
+                SUM(bytes), SUM(bytes > 0)
+         FROM ({grouped})",
         unresolved = metadata::unresolved_name("game_name"),
     );
-    let mut count = sqlx::query_as::<_, (i64, Option<i64>)>(&count_sql);
+    let mut count = sqlx::query_as::<_, (i64, Option<i64>, Option<i64>, Option<i64>)>(&count_sql);
     for value in &binds {
         count = count.bind(value);
     }
-    let (total, unnamed) = count.fetch_one(&state.pool).await?;
+    let (total, unnamed, matched_bytes, with_bytes) = count.fetch_one(&state.pool).await?;
 
     let order = super::order_by(
         &[
             ("storage", "bytes"),
             ("players", "players"),
             ("playtime", "seconds"),
-            ("name", "COALESCE(game_name, object_id) COLLATE NOCASE"),
+            ("name", "COALESCE(game_name, t.object_id) COLLATE NOCASE"),
             ("updated", "last_at"),
         ],
         query.sort.as_deref(),
@@ -155,6 +163,10 @@ async fn list(
 
     let mut envelope = paging.envelope(games, total);
     envelope["unnamed"] = json!(unnamed.unwrap_or(0));
+    /* All matching games, not this page: what the dashboard's picture of the
+    largest ones leaves out. */
+    envelope["matchedBytes"] = json!(matched_bytes.unwrap_or(0));
+    envelope["withBytes"] = json!(with_bytes.unwrap_or(0));
 
     Ok(Json(envelope))
 }
@@ -173,12 +185,24 @@ async fn detail(
 
     let players = sqlx::query(&format!(
         "SELECT t.user_id, u.display_name, u.username, u.profile_image_url,
-                SUM(t.bytes) AS bytes, SUM(t.cloud_saves) AS cloud_saves,
-                SUM(t.backups) AS backups, SUM(t.seconds) AS seconds, MAX(t.at) AS last_at
+                SUM(t.bytes) AS bytes, SUM(t.kind = 'cloudSaves') AS cloud_saves,
+                SUM(t.kind = 'backups') AS backups, SUM(t.seconds) AS seconds, MAX(t.at) AS last_at
          FROM ({GAME_UNION}) t
          LEFT JOIN users u ON u.id = t.user_id
          WHERE t.shop = ?1 AND t.object_id = ?2
          GROUP BY t.user_id ORDER BY bytes DESC"
+    ))
+    .bind(&shop)
+    .bind(&object_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let storage = sqlx::query(&format!(
+        "SELECT t.kind, SUM(t.bytes) AS bytes, COUNT(*) AS items
+         FROM ({GAME_UNION}) t
+         WHERE t.shop = ?1 AND t.object_id = ?2
+           AND t.kind IN ('cloudSaves', 'backups', 'emulationSaves', 'artwork', 'souvenirs')
+         GROUP BY t.kind ORDER BY bytes DESC"
     ))
     .bind(&shop)
     .bind(&object_id)
@@ -219,6 +243,11 @@ async fn detail(
             "playtimeSeconds": row.get::<i64, _>("seconds"),
             "lastAt": row.get::<Option<String>, _>("last_at"),
         })).collect::<Vec<_>>(),
+        "storage": storage.iter().map(|row| json!({
+            "key": row.get::<String, _>("kind"),
+            "bytes": row.get::<i64, _>("bytes"),
+            "items": row.get::<i64, _>("items"),
+        })).collect::<Vec<_>>(),
         "playtime": {
             "seconds": playtime.get::<i64, _>("seconds"),
             "days": playtime.get::<i64, _>("days"),
@@ -243,14 +272,15 @@ async fn refresh(
     _admin: AdminSession,
     Path((shop, object_id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
-    let meta = metadata::refresh(&state, &shop, &object_id).await;
+    let (meta, found) = metadata::refresh(&state, &shop, &object_id).await;
 
     Ok(Json(json!({
         "shop": shop,
         "objectId": object_id,
         "name": meta.name,
         "coverUrl": meta.cover_url,
-        "resolved": meta.name.is_some(),
+        /* A name with this false is the one from before: the store gave none. */
+        "resolved": found,
     })))
 }
 
@@ -281,13 +311,17 @@ mod tests {
     }
 
     async fn listing(server: &TestServer) -> Value {
+        sorted(server, None).await
+    }
+
+    async fn sorted(server: &TestServer, sort: Option<&str>) -> Value {
         let Json(value) = list(
             State(server.state.clone()),
             AdminSession { expires_at: 0 },
             Query(ListQuery {
                 q: None,
                 shop: None,
-                sort: None,
+                sort: sort.map(str::to_string),
                 dir: None,
                 page: None,
                 per_page: None,
@@ -297,6 +331,20 @@ mod tests {
         .expect("the listing");
 
         value
+    }
+
+    #[tokio::test]
+    async fn the_listing_sorts_by_every_column_it_offers() {
+        let server = TestServer::start().await;
+        a_game(&server, "1", Some("Alpha")).await;
+        a_game(&server, "2", Some("beta")).await;
+
+        for sort in ["storage", "players", "playtime", "name", "updated"] {
+            let data = sorted(&server, Some(sort)).await;
+            assert_eq!(data["total"], 2, "{sort}");
+        }
+        let data = sorted(&server, Some("name")).await;
+        assert_eq!(data["rows"][0]["game"]["name"], "beta");
     }
 
     #[tokio::test]
@@ -312,5 +360,79 @@ mod tests {
 
         assert_eq!(data["total"], 3);
         assert_eq!(data["unnamed"], 2);
+    }
+
+    /// The sidebar counts `KNOWN_GAME_IDS` and this screen lists its own
+    /// union. A game in only one of them makes the two disagree.
+    #[tokio::test]
+    async fn the_listing_holds_every_game_the_server_counts() {
+        let server = TestServer::start().await;
+        a_game(&server, "1", None).await;
+        server
+            .execute(
+                "INSERT INTO emulation_saves
+                    (id, user_id, platform, emulator, save_identity, artifact_length_in_bytes,
+                     shop, object_id, is_uploaded, created_at, updated_at)
+                 VALUES ('e', 'alice', 'ps2', 'pcsx2', 'SLUS-1', 700, 'launchbox', '9', 1, '2026', '2026'),
+                        ('n', 'alice', 'ps2', 'pcsx2', 'SLUS-2', 50, NULL, NULL, 1, '2026', '2026')",
+            )
+            .await;
+        server
+            .execute(
+                "INSERT INTO cloud_save_snapshots
+                    (id, user_id, shop, object_id, version, status, aggregate_hash,
+                     total_size_in_bytes, created_at, updated_at)
+                 VALUES ('s', 'alice', 'steam', '7', 1, 'superseded', 'h', 900, '2026', '2026')",
+            )
+            .await;
+
+        let data = listing(&server).await;
+        let known: i64 = server
+            .scalar(&format!(
+                "SELECT COUNT(*) FROM ({})",
+                metadata::KNOWN_GAME_IDS
+            ))
+            .await;
+
+        assert_eq!(data["total"], known);
+        assert_eq!(data["rows"][0]["game"]["objectId"], "9");
+        assert_eq!(data["matchedBytes"], 700);
+        assert_eq!(
+            data["withBytes"], 1,
+            "only the emulation save takes up space"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_listing_counts_nothing() {
+        let server = TestServer::start().await;
+        let data = listing(&server).await;
+        assert_eq!(
+            (&data["total"], &data["withBytes"], &data["matchedBytes"]),
+            (&json!(0), &json!(0), &json!(0))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_finds_no_name_says_so_and_keeps_the_old_one() {
+        let server = TestServer::start().await;
+        /* No Epic catalogue id, so nothing is asked over the network. */
+        server
+            .execute(
+                "INSERT INTO game_metadata (shop, object_id, name, fetched_at)
+                 VALUES ('epic', 'game', 'Known Game', '2026')",
+            )
+            .await;
+
+        let Json(answer) = refresh(
+            State(server.state.clone()),
+            AdminSession { expires_at: 0 },
+            Path(("epic".to_string(), "game".to_string())),
+        )
+        .await
+        .expect("the refresh");
+
+        assert_eq!(answer["resolved"], false);
+        assert_eq!(answer["name"], "Known Game");
     }
 }

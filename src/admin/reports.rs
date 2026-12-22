@@ -244,14 +244,14 @@ async fn resolve(
 
             if hidden == 0 {
                 return Err(ApiError::not_found(
-                    "that souvenir no longer exists — dismiss its reports instead",
+                    "That souvenir no longer exists. Dismiss its reports instead.",
                 ));
             }
 
             (
                 "hidden",
                 "admin.souvenir.hidden",
-                "Hid a reported souvenir from its owner's profile",
+                "Hid a reported souvenir from its owner’s profile",
                 None,
             )
         }

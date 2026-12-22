@@ -108,6 +108,49 @@ pub(crate) fn game_ref(row: &sqlx::sqlite::SqliteRow) -> serde_json::Value {
     })
 }
 
+/// The computers an account syncs from, latest first. The launcher stamps its
+/// hostname on everything it uploads, so the union of those is the list: the
+/// fastest way to tell "synced from two PCs" from "someone else has the token".
+///
+/// The platform comes from cloud saves and backups only. An emulation save
+/// carries the console it is for, which is not what the computer runs.
+pub(crate) async fn devices(
+    state: &AppState,
+    user_id: &str,
+) -> crate::error::ApiResult<Vec<serde_json::Value>> {
+    let rows = sqlx::query(
+        "SELECT hostname, COUNT(*) AS items, MAX(at) AS last_seen_at,
+                MAX(CASE WHEN COALESCE(platform, '') <> '' THEN at || ' ' || platform END)
+                  AS last_platform
+         FROM (
+             SELECT hostname, platform, updated_at AS at FROM cloud_save_snapshots
+              WHERE user_id = ?1
+             UNION ALL
+             SELECT hostname, platform, created_at FROM artifacts WHERE user_id = ?1
+             UNION ALL
+             SELECT hostname, NULL, updated_at FROM emulation_saves WHERE user_id = ?1
+         )
+         WHERE COALESCE(hostname, '') <> ''
+         GROUP BY hostname ORDER BY last_seen_at DESC",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let platform = row.get::<Option<String>, _>("last_platform");
+            serde_json::json!({
+                "hostname": row.get::<String, _>("hostname"),
+                "platform": platform.as_deref().and_then(|at| at.split_once(' ')).map(|(_, name)| name),
+                "items": row.get::<i64, _>("items"),
+                "lastSeenAt": row.get::<String, _>("last_seen_at"),
+            })
+        })
+        .collect())
+}
+
 /// Page/size for a listing endpoint, clamped so a hand-written query string
 /// can't ask for the whole database.
 ///
@@ -197,6 +240,40 @@ pub(crate) fn like_pattern(query: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TestServer;
+
+    /// The console an emulation save is for is not what the computer runs.
+    #[tokio::test]
+    async fn a_device_keeps_its_platform_after_an_emulation_save() {
+        let server = TestServer::start().await;
+        server
+            .execute(
+                "INSERT INTO cloud_save_snapshots
+                    (id, user_id, shop, object_id, version, aggregate_hash, platform, hostname,
+                     created_at, updated_at)
+                 VALUES ('a', 'alice', 'steam', '1', 1, 'h', 'win32', 'DESK', '2026-01-01', '2026-01-01'),
+                        ('b', 'alice', 'steam', '2', 1, 'h', 'linux', 'DESK', '2026-01-02', '2026-01-02')",
+            )
+            .await;
+        server
+            .execute(
+                "INSERT INTO emulation_saves
+                    (id, user_id, platform, emulator, save_identity, hostname, created_at, updated_at)
+                 VALUES ('c', 'alice', 'ps2', 'pcsx2', 'x', 'DESK', '2026-01-03', '2026-01-03'),
+                        ('d', 'alice', 'ps2', 'pcsx2', 'y', 'DECK', '2026-01-01', '2026-01-01'),
+                        ('e', 'alice', 'ps2', 'pcsx2', 'z', NULL, '2026-01-04', '2026-01-04')",
+            )
+            .await;
+
+        let devices = devices(&server.state, "alice").await.expect("the devices");
+
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0]["hostname"], "DESK");
+        assert_eq!(devices[0]["platform"], "linux");
+        assert_eq!(devices[0]["items"], 3);
+        assert_eq!(devices[0]["lastSeenAt"], "2026-01-03");
+        assert!(devices[1]["platform"].is_null());
+    }
 
     #[test]
     fn sort_keys_never_reach_sql() {

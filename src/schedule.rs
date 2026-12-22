@@ -346,7 +346,7 @@ pub async fn run(state: &AppState, id: &str, reason: Reason) -> ApiResult<Value>
             Event::system("system.task.failed", format!("{title} failed: {summary}")).warning()
         }
         (Reason::Manual, _) => {
-            Event::admin("admin.task.run", format!("Ran {title} by hand — {summary}"))
+            Event::admin("admin.task.run", format!("Ran by hand: {title}. {summary}"))
         }
         _ => Event::system("system.task.ran", format!("{title}: {summary}")),
     };
@@ -535,7 +535,7 @@ async fn asking_to_run(state: &AppState, task: &Task, now: DateTime<Utc>) -> Opt
                     triggers::condition_holds(state, *metric, *comparison, *value)
                         .await
                         .map(|measured| {
-                            Reason::Condition(format!("{} — {measured} now", trigger.label()))
+                            Reason::Condition(format!("{}, {measured} now", trigger.label()))
                         })
                 }
             }
@@ -607,7 +607,7 @@ async fn recent_event(
 
     let row = query.fetch_optional(&state.pool).await.ok().flatten()?;
     Some(format!(
-        "{} — {}",
+        "{}: {}",
         row.get::<String, _>("kind"),
         row.get::<String, _>("summary")
     ))

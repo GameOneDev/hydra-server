@@ -3,7 +3,7 @@
 
 use super::AdminSession;
 use crate::error::{ApiError, ApiResult};
-use crate::events::Event;
+use crate::events::{counted, Event};
 use crate::state::AppState;
 use crate::storage;
 use axum::extract::State;
@@ -69,7 +69,7 @@ async fn delete_orphan_files(state: &AppState, keys: Option<Vec<String>>) -> Api
     let keys = keys.unwrap_or_default();
     if keys.is_empty() {
         return Err(ApiError::bad_request(
-            "no files given — run the integrity scan first",
+            "No files given. Run the integrity scan first.",
         ));
     }
 
@@ -92,7 +92,7 @@ async fn delete_orphan_files(state: &AppState, keys: Option<Vec<String>>) -> Api
     }
 
     Ok(json!({
-        "summary": format!("Deleted {deleted} orphaned file(s)."),
+        "summary": format!("Deleted {}.", counted(deleted, "unused file")),
         "deleted": deleted,
         "freedBytes": freed,
         "skipped": skipped,
@@ -167,6 +167,15 @@ async fn still_referenced(state: &AppState, key: &str) -> ApiResult<bool> {
     if key.starts_with("images/artwork/") {
         let found: Option<String> =
             sqlx::query_scalar("SELECT storage_key FROM game_artwork WHERE storage_key = ?")
+                .bind(key)
+                .fetch_optional(&state.pool)
+                .await?;
+        return Ok(found.is_some());
+    }
+
+    if key.starts_with("images/souvenirs/") {
+        let found: Option<String> =
+            sqlx::query_scalar("SELECT image_key FROM souvenirs WHERE image_key = ?")
                 .bind(key)
                 .fetch_optional(&state.pool)
                 .await?;
@@ -296,4 +305,38 @@ async fn export(State(state): State<AppState>, _admin: AdminSession) -> ApiResul
             "updatedAt": row.get::<String, _>("updated_at"),
         })).collect::<Vec<_>>(),
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestServer;
+
+    #[tokio::test]
+    async fn a_souvenir_nothing_points_at_can_be_deleted_and_one_in_use_cannot() {
+        let server = TestServer::start().await;
+        let (used, unused) = ("images/souvenirs/used.jpg", "images/souvenirs/unused.jpg");
+        for key in [used, unused] {
+            let path = storage::storage_path(&server.state, key);
+            tokio::fs::create_dir_all(path.parent().expect("a folder"))
+                .await
+                .expect("the folder");
+            tokio::fs::write(&path, b"picture").await.expect("the file");
+        }
+        server
+            .execute(&format!(
+                "INSERT INTO souvenirs (id, user_id, client_id, image_key, captured_at, created_at, updated_at)
+                 VALUES ('s', 'alice', 'c', '{used}', 0, '2026', '2026')"
+            ))
+            .await;
+
+        let result = delete_orphan_files(&server.state, Some(vec![used.into(), unused.into()]))
+            .await
+            .expect("the deletion");
+
+        assert_eq!(result["deleted"], 1);
+        assert_eq!(result["skipped"], json!([used]));
+        assert!(storage::storage_path(&server.state, used).exists());
+        assert!(!storage::storage_path(&server.state, unused).exists());
+    }
 }

@@ -3,7 +3,7 @@
 use super::AdminSession;
 use crate::backup;
 use crate::error::{ApiError, ApiResult};
-use crate::events::Event;
+use crate::events::{counted, Event};
 use crate::state::AppState;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -122,8 +122,9 @@ async fn restore(
     Ok(Json(json!({
         "ok": true,
         "summary": format!(
-            "Restored {} row(s) across {} table(s) from {name}.",
-            report.rows, report.tables
+            "Restored {} across {} from {name}.",
+            counted(report.rows as usize, "row"),
+            counted(report.tables as usize, "table")
         ),
         "rows": report.rows,
         "tables": report.tables,

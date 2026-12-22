@@ -118,6 +118,7 @@ async fn create(
 ) -> ApiResult<Json<Value>> {
     let (url, format) = validate(&request)?;
     let id = Uuid::new_v4().to_string();
+    let name = crate::webhooks::display_name(request.label.as_deref().unwrap_or_default(), &url);
 
     sqlx::query(
         "INSERT INTO webhooks (id, label, url, format, secret, kinds, min_severity, enabled, created_at)
@@ -137,8 +138,8 @@ async fn create(
 
     crate::events::record(
         &state,
-        Event::admin("admin.webhook.created", format!("Webhook added for {url}"))
-            .detail(json!({ "id": id, "url": url, "format": format })),
+        Event::admin("admin.webhook.created", format!("Webhook added: {name}"))
+            .detail(json!({ "id": id, "format": format })),
     )
     .await;
 
@@ -152,6 +153,7 @@ async fn update(
     Json(request): Json<WebhookRequest>,
 ) -> ApiResult<Json<Value>> {
     let (url, format) = validate(&request)?;
+    let name = crate::webhooks::display_name(request.label.as_deref().unwrap_or_default(), &url);
 
     let result = sqlx::query(
         "UPDATE webhooks SET
@@ -188,11 +190,8 @@ async fn update(
 
     crate::events::record(
         &state,
-        Event::admin(
-            "admin.webhook.updated",
-            format!("Webhook updated for {url}"),
-        )
-        .detail(json!({ "id": id })),
+        Event::admin("admin.webhook.updated", format!("Webhook updated: {name}"))
+            .detail(json!({ "id": id })),
     )
     .await;
 
@@ -204,11 +203,13 @@ async fn remove(
     _admin: AdminSession,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let url: Option<String> = sqlx::query_scalar("SELECT url FROM webhooks WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(&state.pool)
-        .await?;
-    let url = url.ok_or_else(|| ApiError::not_found("webhook not found"))?;
+    let (label, url): (String, String) =
+        sqlx::query_as("SELECT label, url FROM webhooks WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| ApiError::not_found("webhook not found"))?;
+    let name = crate::webhooks::display_name(&label, &url);
 
     sqlx::query("DELETE FROM webhooks WHERE id = ?")
         .bind(&id)
@@ -217,11 +218,8 @@ async fn remove(
 
     crate::events::record(
         &state,
-        Event::admin(
-            "admin.webhook.deleted",
-            format!("Webhook removed for {url}"),
-        )
-        .detail(json!({ "id": id })),
+        Event::admin("admin.webhook.deleted", format!("Webhook removed: {name}"))
+            .detail(json!({ "id": id })),
     )
     .await;
 

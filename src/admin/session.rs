@@ -154,7 +154,7 @@ async fn login(
 
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                "too many failed attempts — try again later",
+                "Too many failed attempts. Try again later.",
             ));
         }
 

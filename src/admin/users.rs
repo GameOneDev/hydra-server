@@ -228,27 +228,6 @@ async fn detail(
     .await?
     .ok_or_else(|| ApiError::not_found("user not found"))?;
 
-    /* Devices: the launcher stamps its hostname on everything it uploads, so
-    the union of those is the machine list for the account — the fastest
-    way to tell "synced from two PCs" from "someone else has the token". */
-    let devices = sqlx::query(
-        "SELECT hostname, platform, COUNT(*) AS items, MAX(at) AS last_seen_at
-         FROM (
-             SELECT hostname, platform, updated_at AS at FROM cloud_save_snapshots
-              WHERE user_id = ?1 AND hostname IS NOT NULL AND hostname <> ''
-             UNION ALL
-             SELECT hostname, platform, created_at FROM artifacts
-              WHERE user_id = ?1 AND hostname <> ''
-             UNION ALL
-             SELECT hostname, platform, updated_at FROM emulation_saves
-              WHERE user_id = ?1 AND hostname IS NOT NULL AND hostname <> ''
-         )
-         GROUP BY hostname ORDER BY last_seen_at DESC",
-    )
-    .bind(&id)
-    .fetch_all(&state.pool)
-    .await?;
-
     let games = sqlx::query(
         "SELECT t.shop, t.object_id, g.name AS game_name, g.cover_url AS game_cover_url,
                 SUM(t.bytes) AS bytes, MAX(t.at) AS last_at,
@@ -273,12 +252,7 @@ async fn detail(
 
     Ok(Json(json!({
         "user": user_json(&state, &row, &defaults),
-        "devices": devices.iter().map(|row| json!({
-            "hostname": row.get::<Option<String>, _>("hostname"),
-            "platform": row.get::<Option<String>, _>("platform"),
-            "items": row.get::<i64, _>("items"),
-            "lastSeenAt": row.get::<Option<String>, _>("last_seen_at"),
-        })).collect::<Vec<_>>(),
+        "devices": super::devices(&state, &id).await?,
         "games": games.iter().map(|row| json!({
             "game": super::game_ref(row),
             "bytes": row.get::<i64, _>("bytes"),
@@ -327,7 +301,8 @@ async fn library(
                 v.captured_at, v.primary_achievement_name,
                 json_array_length(v.achievement_names) AS achievement_count,
                 (SELECT COUNT(*) FROM souvenir_likes l WHERE l.souvenir_id = v.id) AS likes,
-                (SELECT COUNT(*) FROM souvenir_reports r WHERE r.souvenir_id = v.id) AS reports,
+                (SELECT COUNT(*) FROM souvenir_reports r
+                  WHERE r.souvenir_id = v.id AND r.status = 'open') AS reports,
                 g.name AS game_name, g.cover_url AS game_cover_url
          FROM souvenirs v
          LEFT JOIN game_metadata g ON g.shop = v.shop AND g.object_id = v.object_id
@@ -492,9 +467,9 @@ async fn set_limits(
         Event::admin(
             "admin.user.limits",
             if overrides.any() {
-                "Changed a user's limits"
+                "Changed a user’s limits"
             } else {
-                "Put a user back on the server's limits"
+                "Put a user back on the server’s limits"
             },
         )
         .about(&id)
@@ -658,7 +633,8 @@ async fn purge_cloud_saves(state: &AppState, user_id: &str) -> ApiResult<()> {
 
     /* With no manifest left, every blob is an orphan — this both deletes the
     bytes and keeps the quota honest. */
-    cloud_saves::collect_orphan_blobs(state, user_id).await
+    cloud_saves::collect_orphan_blobs(state, user_id).await?;
+    Ok(())
 }
 
 async fn purge_backups(state: &AppState, user_id: &str) -> ApiResult<()> {
@@ -846,4 +822,42 @@ async fn delete_user(
     .await;
 
     Ok(Json(json!({ "ok": true, "freedBytes": freed })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestServer;
+
+    /// The panel links the count to the reports still waiting for an answer.
+    #[tokio::test]
+    async fn only_open_reports_count_on_a_souvenir() {
+        let server = TestServer::start().await;
+        server
+            .execute(
+                "INSERT INTO souvenirs (id, user_id, client_id, image_key, status, is_uploaded,
+                                        captured_at, created_at, updated_at)
+                 VALUES ('s', 'alice', 'c', 'k', 'ready', 1, 0, '2026', '2026')",
+            )
+            .await;
+        for (reporter, status) in [("bob", "open"), ("carol", "dismissed"), ("dan", "hidden")] {
+            server
+                .execute(&format!(
+                    "INSERT INTO souvenir_reports
+                        (souvenir_id, owner_user_id, reporter_user_id, reason, status, created_at)
+                     VALUES ('s', 'alice', '{reporter}', 'spam', '{status}', '2026')"
+                ))
+                .await;
+        }
+
+        let Json(data) = library(
+            State(server.state.clone()),
+            AdminSession { expires_at: 0 },
+            Path("alice".into()),
+        )
+        .await
+        .expect("the library");
+
+        assert_eq!(data["souvenirs"][0]["reports"], 1);
+    }
 }

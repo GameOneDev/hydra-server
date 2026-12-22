@@ -1,4 +1,5 @@
 use crate::error::{ApiError, ApiResult};
+use crate::events::counted;
 use crate::state::AppState;
 use crate::triggers::{Trigger, Unit};
 use crate::{cloud_saves, games};
@@ -15,6 +16,8 @@ const SUNDAY: i64 = 6;
 pub struct Job {
     pub id: &'static str,
     pub title: &'static str,
+    /// One line, for the list of tasks.
+    pub brief: &'static str,
     pub description: &'static str,
     pub schedulable: bool,
     pub danger: bool,
@@ -30,7 +33,8 @@ pub const JOBS: &[Job] = &[
     Job {
         id: BACKUP,
         title: "Back up the database",
-        description: "Write a consistent copy of the database to the backup directory, then prune the oldest beyond the keep limit. The save files on disk are easy to copy with any tool; this is the part that maps them back to games and users.",
+        brief: "Writes a copy of the database and removes the oldest ones",
+        description: "Writes a copy of the database to the backup folder, then removes the oldest ones over the limit. The save files are easy to copy with any tool. The database is what ties them to games and users.",
         schedulable: true,
         danger: false,
         default_every: 1,
@@ -41,7 +45,8 @@ pub const JOBS: &[Job] = &[
     Job {
         id: "sweep-pending",
         title: "Sweep abandoned uploads",
-        description: "Delete cloud save snapshots and souvenir captures left pending for more than 24h. Their blobs are freed with them.",
+        brief: "Deletes uploads that never finished within 24 hours",
+        description: "Deletes cloud saves and souvenirs whose upload started more than 24 hours ago and never finished, and frees their space.",
         schedulable: true,
         danger: false,
         default_every: 6,
@@ -51,8 +56,9 @@ pub const JOBS: &[Job] = &[
     },
     Job {
         id: "gc-blobs",
-        title: "Collect orphaned blobs",
-        description: "Delete Cloud Save V2 blobs no manifest references any more, for every user. Runs automatically after each commit; run it here if a quota looks wrong.",
+        title: "Clear unused save files",
+        brief: "Frees stored files that no cloud save uses any more",
+        description: "Frees stored files that no cloud save uses any more, for every user. This also happens after each sync, so run it by hand only if someone’s storage looks wrong.",
         schedulable: true,
         danger: false,
         default_every: 1,
@@ -62,8 +68,9 @@ pub const JOBS: &[Job] = &[
     },
     Job {
         id: "delete-retained-versions",
-        title: "Delete retained older versions",
-        description: "Delete old game saves except the latest one.",
+        title: "Delete older versions",
+        brief: "Deletes every older version and keeps the save in use",
+        description: "Deletes the older versions of cloud saves and emulation saves, for every user. The save in use for each game stays, but nobody can go back to an older one.",
         schedulable: true,
         danger: true,
         default_every: 1,
@@ -73,8 +80,9 @@ pub const JOBS: &[Job] = &[
     },
     Job {
         id: "delete-orphan-files",
-        title: "Delete orphaned files",
-        description: "Remove files on disk that no database row points at. Review them on the Storage screen first — this cannot be undone.",
+        title: "Delete unused files",
+        brief: "Deletes files on disk that nothing in the database points at",
+        description: "Deletes files on disk that nothing in the database points at. Review them on the Storage screen first. This can’t be undone.",
         schedulable: false,
         danger: true,
         default_every: 1,
@@ -85,7 +93,8 @@ pub const JOBS: &[Job] = &[
     Job {
         id: "refresh-metadata",
         title: "Refresh game metadata",
-        description: "Look up names and cover art again for every game the panel can only show as a raw shop id. One network round trip per game, so it takes a batch at a time, least recently tried first, and works a long backlog down over several runs.",
+        brief: "Looks up games that only show an ID instead of a name",
+        description: "Looks up the name and cover of every game this panel can only show by its store ID. One run asks about 50 games at most, starting with the ones it hasn’t tried for longest, so a long list takes several runs.",
         schedulable: true,
         danger: false,
         default_every: 1,
@@ -96,7 +105,8 @@ pub const JOBS: &[Job] = &[
     Job {
         id: "clear-token-cache",
         title: "Clear the token cache",
-        description: "Force every launcher token to be re-validated against the official API on its next request.",
+        brief: "Checks every launcher’s sign-in again",
+        description: "Checks every launcher’s sign-in with the official Hydra servers again, on its next request. Sign-ins that are still valid keep working.",
         schedulable: true,
         danger: false,
         default_every: 1,
@@ -107,7 +117,8 @@ pub const JOBS: &[Job] = &[
     Job {
         id: "prune-events",
         title: "Prune old history",
-        description: "Delete recorded events past the retention window set by HYDRA_EVENT_RETENTION_DAYS.",
+        brief: "Deletes history older than the server keeps",
+        description: "Deletes entries from History once they are older than the server keeps them. HYDRA_EVENT_RETENTION_DAYS sets how many days that is.",
         schedulable: true,
         danger: false,
         default_every: 1,
@@ -118,7 +129,8 @@ pub const JOBS: &[Job] = &[
     Job {
         id: "vacuum",
         title: "Compact the database",
-        description: "Checkpoint the write-ahead log and VACUUM. Reclaims space after a large delete, and rewrites the whole file to do it — worth scheduling for a quiet hour rather than a busy one.",
+        brief: "Rewrites the database file to give back unused space",
+        description: "Rewrites the whole database file to give back the space of deleted data. Worth it after deleting a lot. Pick a quiet hour, because syncs may have to wait while it runs.",
         schedulable: true,
         danger: false,
         default_every: 1,
@@ -137,6 +149,7 @@ impl Job {
         json!({
             "id": self.id,
             "title": self.title,
+            "brief": self.brief,
             "description": self.description,
             "danger": self.danger,
             "schedulable": self.schedulable,
@@ -236,9 +249,11 @@ async fn sweep_pending(state: &AppState) -> ApiResult<Value> {
         "summary": match swept {
             0 => "No abandoned uploads to sweep.".to_string(),
             n => format!(
-                "Swept {n} abandoned upload(s): {} cloud save(s) across {} user(s), {souvenirs} souvenir(s).",
-                stale.len(),
-                owners.len()
+                "Swept {}: {} across {}, {}.",
+                counted(n, "abandoned upload"),
+                counted(stale.len(), "cloud save"),
+                counted(owners.len(), "user"),
+                counted(souvenirs, "souvenir")
             ),
         },
         "swept": swept,
@@ -250,33 +265,22 @@ async fn gc_blobs(state: &AppState) -> ApiResult<Value> {
         .fetch_all(&state.pool)
         .await?;
 
-    let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_save_blobs")
-        .fetch_one(&state.pool)
-        .await?;
-    let bytes_before: i64 =
-        sqlx::query_scalar("SELECT COALESCE(SUM(size_in_bytes), 0) FROM cloud_save_blobs")
-            .fetch_one(&state.pool)
-            .await?;
-
+    /* Added up from the deletions themselves: a launcher can store new files
+    while this runs, so totals from before and after say nothing. */
+    let mut freed = cloud_saves::Freed::default();
     for user_id in &users {
-        cloud_saves::collect_orphan_blobs(state, user_id).await?;
+        let from_user = cloud_saves::collect_orphan_blobs(state, user_id).await?;
+        freed.files += from_user.files;
+        freed.bytes += from_user.bytes;
     }
 
-    let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_save_blobs")
-        .fetch_one(&state.pool)
-        .await?;
-    let bytes_after: i64 =
-        sqlx::query_scalar("SELECT COALESCE(SUM(size_in_bytes), 0) FROM cloud_save_blobs")
-            .fetch_one(&state.pool)
-            .await?;
-
     Ok(json!({
-        "summary": match before - after {
-            0 => "Nothing to collect — every blob is still referenced.".to_string(),
-            n => format!("Freed {n} blob(s)."),
+        "summary": match freed.files {
+            0 => "Nothing to free, every file is in use.".to_string(),
+            n => format!("Freed {}.", counted(n, "unused file")),
         },
-        "freed": before - after,
-        "freedBytes": bytes_before - bytes_after,
+        "freed": freed.files,
+        "freedBytes": freed.bytes,
     }))
 }
 
@@ -330,11 +334,12 @@ async fn delete_retained_versions(state: &AppState) -> ApiResult<Value> {
 
     Ok(json!({
         "summary": match deleted {
-            0 => "Nothing retained — no older versions to delete.".to_string(),
+            0 => "No older versions to delete.".to_string(),
             n => format!(
-                "Deleted {n} retained version(s): {} cloud save(s), {} emulation save(s).",
-                snapshots.len(),
-                saves.len()
+                "Deleted {}: {}, {}.",
+                counted(n, "older version"),
+                counted(snapshots.len(), "cloud save"),
+                counted(saves.len(), "emulation save")
             ),
         },
         "deleted": deleted,
@@ -375,7 +380,7 @@ async fn refresh_metadata(state: &AppState) -> ApiResult<Value> {
     let batch = &lookupable[..lookupable.len().min(METADATA_BATCH)];
     let mut resolved = 0usize;
     for (shop, object_id) in batch {
-        if games::refresh(state, shop, object_id).await.name.is_some() {
+        if games::refresh(state, shop, object_id).await.1 {
             resolved += 1;
         }
     }
@@ -387,13 +392,13 @@ async fn refresh_metadata(state: &AppState) -> ApiResult<Value> {
         "Every game already has a name.".to_string()
     } else if remaining == 0 {
         format!(
-            "Looked up {} game(s), resolved {resolved}. Every game has a name now.",
-            batch.len()
+            "Looked up {}, resolved {resolved}. Every game has a name now.",
+            counted(batch.len(), "game")
         )
     } else {
         let mut summary = format!(
-            "Looked up {} game(s), resolved {resolved}. {remaining} still without a name.",
-            batch.len()
+            "Looked up {}, resolved {resolved}. {remaining} still without a name.",
+            counted(batch.len(), "game")
         );
         if waiting > 0 {
             summary.push_str(&format!(" {waiting} more to try on the next run."));
@@ -427,7 +432,7 @@ async fn clear_token_cache(state: &AppState) -> ApiResult<Value> {
     };
 
     Ok(json!({
-        "summary": format!("Dropped {cleared} cached token(s)."),
+        "summary": format!("Dropped {}.", counted(cleared, "cached token")),
         "cleared": cleared,
     }))
 }
@@ -439,8 +444,8 @@ async fn prune_events(state: &AppState) -> ApiResult<Value> {
 
     Ok(json!({
         "summary": match removed {
-            0 => "Nothing past the retention window.".to_string(),
-            n => format!("Pruned {n} event(s)."),
+            0 => "Nothing old enough to delete.".to_string(),
+            n => format!("Deleted {}.", counted(n as usize, "event")),
         },
         "pruned": removed,
     }))
@@ -526,6 +531,44 @@ mod tests {
                 Utc::now().to_rfc3339()
             ))
             .await;
+    }
+
+    #[tokio::test]
+    async fn clearing_unused_files_reports_what_it_deleted() {
+        let server = TestServer::start().await;
+        server.add_user("bob").await;
+        server
+            .execute(
+                "INSERT INTO cloud_save_snapshots
+                    (id, user_id, shop, object_id, version, status, aggregate_hash,
+                     total_size_in_bytes, created_at, updated_at)
+                 VALUES ('s', 'alice', 'steam', '7', 1, 'committed', 'h', 9, '2026', '2026')",
+            )
+            .await;
+        server
+            .execute(
+                "INSERT INTO cloud_save_snapshot_files
+                    (snapshot_id, variant_id, raw_path, relative_path, hash, size_in_bytes,
+                     last_modified_at)
+                 VALUES ('s', 'v', 'a.sav', 'a.sav', 'used', 9, '2026')",
+            )
+            .await;
+        server
+            .execute(
+                "INSERT INTO cloud_save_blobs (user_id, hash, size_in_bytes, created_at)
+                 VALUES ('alice', 'used', 9, '2026'), ('alice', 'unused', 20, '2026'),
+                        ('bob', 'used', 300, '2026')",
+            )
+            .await;
+
+        let report = gc_blobs(&server.state).await.expect("the clean-up");
+        assert_eq!(report["freed"], 2);
+        assert_eq!(report["freedBytes"], 320);
+        assert_eq!(report["summary"], "Freed 2 unused files.");
+
+        let again = gc_blobs(&server.state).await.expect("the clean-up");
+        assert_eq!(again["freed"], 0);
+        assert_eq!(again["summary"], "Nothing to free, every file is in use.");
     }
 
     #[tokio::test]

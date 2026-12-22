@@ -63,11 +63,11 @@ async fn overview(State(state): State<AppState>, _admin: AdminSession) -> ApiRes
     let mut areas = Vec::new();
     let mut disk_total = 0u64;
     for (key, label, dir) in [
-        ("cloudSaves", "Cloud saves (v2)", "cloud-saves"),
+        ("cloudSaves", "Cloud saves", "cloud-saves"),
         ("backups", "Save backups", "artifacts"),
         ("emulationSaves", "Emulation saves", "emulation-saves"),
         ("artwork", "Custom images", "images/artwork"),
-        ("souvenirs", "Achievement souvenirs", "images/souvenirs"),
+        ("souvenirs", "Souvenirs", "images/souvenirs"),
         ("screenshotsHd", "HD screenshots", "images/screenshots-hd"),
         ("banners", "Profile banners", "images/banners"),
         ("avatars", "Profile avatars", "images/avatars"),

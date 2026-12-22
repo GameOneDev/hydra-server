@@ -767,7 +767,10 @@ pub async fn commit_snapshot(
         Event::sync(
             "cloud_save.committed",
             user_id,
-            format!("Synced a cloud save (v{version}, {file_count} files)"),
+            format!(
+                "Synced a cloud save (v{version}, {})",
+                crate::events::counted(file_count as usize, "file")
+            ),
         )
         .game(&shop, &object_id)
         .detail(serde_json::json!({
@@ -1191,7 +1194,10 @@ pub async fn restore_snapshot(
         Event::sync(
             "cloud_save.restored",
             user_id,
-            format!("Restored a kept cloud save version (now v{next_version}, {file_count} files)"),
+            format!(
+                "Restored a kept cloud save version (now v{next_version}, {})",
+                crate::events::counted(file_count as usize, "file")
+            ),
         )
         .game(&shop, &object_id)
         .detail(serde_json::json!({
@@ -1405,14 +1411,21 @@ async fn sweep_stale_pending(state: &AppState, user_id: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// What a clean-up removed.
+#[derive(Default)]
+pub struct Freed {
+    pub files: usize,
+    pub bytes: i64,
+}
+
 /// Deletes blobs no manifest row references any more, on disk and in the
 /// blob table, so the quota reflects only live data.
 ///
 /// The admin panel calls this too, after deleting a snapshot on a user's
 /// behalf.
-pub async fn collect_orphan_blobs(state: &AppState, user_id: &str) -> ApiResult<()> {
-    let orphans: Vec<String> = sqlx::query_scalar(
-        "SELECT b.hash FROM cloud_save_blobs b
+pub async fn collect_orphan_blobs(state: &AppState, user_id: &str) -> ApiResult<Freed> {
+    let orphans: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT b.hash, b.size_in_bytes FROM cloud_save_blobs b
          WHERE b.user_id = ?
            AND NOT EXISTS (
              SELECT 1 FROM cloud_save_snapshot_files f
@@ -1424,33 +1437,42 @@ pub async fn collect_orphan_blobs(state: &AppState, user_id: &str) -> ApiResult<
     .fetch_all(&state.pool)
     .await?;
 
-    for hash in &orphans {
+    let mut freed = Freed::default();
+    for (hash, bytes) in &orphans {
         storage::delete_object(state, &storage::cloud_save_blob_key(user_id, hash)).await;
-        sqlx::query("DELETE FROM cloud_save_blobs WHERE user_id = ? AND hash = ?")
+        let removed = sqlx::query("DELETE FROM cloud_save_blobs WHERE user_id = ? AND hash = ?")
             .bind(user_id)
             .bind(hash)
             .execute(&state.pool)
             .await?;
+        /* None when another clean-up got to it first, and counted it. */
+        if removed.rows_affected() > 0 {
+            freed.files += 1;
+            freed.bytes += bytes;
+        }
     }
 
-    if !orphans.is_empty() {
+    if freed.files > 0 {
         tracing::info!(
             "cloud save v2: freed {} orphaned blob(s) for {user_id}",
-            orphans.len()
+            freed.files
         );
         crate::events::record(
             state,
             Event::system(
                 "system.gc",
-                format!("Freed {} orphaned blob(s)", orphans.len()),
+                format!(
+                    "Freed {}",
+                    crate::events::counted(freed.files, "orphaned blob")
+                ),
             )
             .about(user_id)
-            .detail(serde_json::json!({ "blobs": orphans.len() })),
+            .detail(serde_json::json!({ "blobs": freed.files })),
         )
         .await;
     }
 
-    Ok(())
+    Ok(freed)
 }
 
 // ---------------------------------------------------------------------------

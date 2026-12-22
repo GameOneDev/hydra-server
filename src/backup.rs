@@ -121,9 +121,9 @@ async fn create_keeping(
     ) {
         if free < meta.len().saturating_mul(2) {
             return Err(format!(
-                "not enough free space — the database is {} and only {} is free",
-                meta.len(),
-                free
+                "Not enough free space. A backup needs twice the size of the database ({}), and {} is free.",
+                crate::triggers::bytes_label(meta.len() as i64),
+                crate::triggers::bytes_label(free as i64)
             ));
         }
     }
@@ -282,6 +282,11 @@ pub async fn restore(state: &AppState, name: &str) -> Result<RestoreReport, Stri
     *state.settings.write().await = reloaded;
     state.token_cache.write().await.clear();
 
+    /* A backup from an earlier version brings its history along. */
+    if let Err(err) = crate::webhooks::forget_addresses(&state.pool).await {
+        tracing::warn!("failed to take webhook addresses out of the history: {err}");
+    }
+
     crate::events::record(
         state,
         Event::admin(
@@ -327,7 +332,7 @@ async fn verify(state: &AppState, path: &Path) -> Result<Vec<String>, String> {
             .create_if_missing(false),
     )
     .await
-    .map_err(|_| "that file isn't a readable SQLite database".to_string())?;
+    .map_err(|_| "that file isn’t a readable SQLite database".to_string())?;
 
     let backup_migrations: Vec<i64> = sqlx::query_scalar(
         "SELECT version FROM _sqlx_migrations WHERE success = 1 ORDER BY version",
@@ -335,7 +340,7 @@ async fn verify(state: &AppState, path: &Path) -> Result<Vec<String>, String> {
     .fetch_all(&mut probe)
     .await
     .map_err(|_| {
-        "that database has no migration history — it isn't a hydra-server backup".to_string()
+        "That database has no migration history, so it isn’t a hydra-server backup.".to_string()
     })?;
 
     let backup_tables: Vec<String> = sqlx::query_scalar(TABLE_QUERY)
@@ -357,8 +362,8 @@ async fn verify(state: &AppState, path: &Path) -> Result<Vec<String>, String> {
         let newest_live = live_migrations.last().copied().unwrap_or(0);
         return Err(format!(
             "schema mismatch: the backup is at migration {newest_backup} and this server is at {newest_live}. \
-             Restore it by stopping the server and putting the file in place of the database instead — \
-             the migrations will then run against it on startup."
+             Restore it by stopping the server and putting the file in place of the database instead. \
+             The migrations will then run against it on startup."
         ));
     }
 
@@ -373,7 +378,8 @@ async fn verify(state: &AppState, path: &Path) -> Result<Vec<String>, String> {
         .collect();
     if !missing.is_empty() {
         return Err(format!(
-            "the backup is missing table(s): {}",
+            "the backup is missing {}: {}",
+            crate::events::counted(missing.len(), "table"),
             missing
                 .iter()
                 .map(|table| table.as_str())
@@ -398,7 +404,7 @@ const TABLE_QUERY: &str = "SELECT name FROM sqlite_master
 /// an empty one, and the only copy is on someone's laptop.
 pub async fn store_upload(state: &AppState, bytes: &[u8]) -> Result<Backup, String> {
     if !bytes.starts_with(b"SQLite format 3\0") {
-        return Err("that file isn't a SQLite database".to_string());
+        return Err("that file isn’t a SQLite database".to_string());
     }
 
     let dir = state.config.backup_dir();

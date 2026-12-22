@@ -85,8 +85,8 @@ impl Policy {
     pub fn validate(&self) -> Result<(), String> {
         if self.minimum < FLOOR && !self.allow_below_floor {
             return Err(format!(
-                "The minimum launcher can't be {}: launchers older than {FLOOR} are not served \
-                 correctly by this server. Turn on \"Allow launchers below the server's floor\" \
+                "The minimum launcher can’t be {}: launchers older than {FLOOR} are not served \
+                 correctly by this server. Turn on \"Allow launchers below the server’s floor\" \
                  to set it anyway.",
                 self.minimum
             ));
@@ -95,7 +95,7 @@ impl Policy {
         if let Some(recommended) = self.recommended {
             if recommended < self.minimum {
                 return Err(format!(
-                    "The recommended launcher ({recommended}) can't be older than the minimum ({}).",
+                    "The recommended launcher ({recommended}) can’t be older than the minimum ({}).",
                     self.minimum
                 ));
             }

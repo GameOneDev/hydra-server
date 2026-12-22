@@ -25,9 +25,10 @@ const EVENT_KINDS: &[&str] = &[
     "cloud_save.",
     "backup.",
     "emulation_save.",
-    "achievements.",
     "souvenir.",
-    "artwork.",
+    "hd_screenshot.",
+    "hidden_games.",
+    "storage.",
     "user.",
     "auth.",
     "admin.",
@@ -127,7 +128,7 @@ async fn update(
     Ok(Json(json!({
         "ok": true,
         "task": task_json(&state, &id).await?,
-        "summary": format!("{} — {summary}.", task.job.title),
+        "summary": format!("{}: {summary}.", task.job.title),
     })))
 }
 

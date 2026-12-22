@@ -498,7 +498,7 @@ async fn set_frozen(
                 "admin.save.unfrozen"
             },
             if payload.frozen {
-                "Froze a backup so the launcher can't rotate it away"
+                "Froze a backup so the launcher can’t rotate it away"
             } else {
                 "Unfroze a backup"
             },

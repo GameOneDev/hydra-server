@@ -51,8 +51,8 @@ pub async fn check(state: &AppState, scope: &str, ip: &str) -> Result<(), ApiErr
     Err(ApiError::new(
         StatusCode::TOO_MANY_REQUESTS,
         format!(
-            "too many failed attempts — try again in {} minute(s)",
-            remaining.div_euclid(60) + 1
+            "Too many failed attempts. Try again in {}.",
+            crate::events::counted(remaining.div_euclid(60) as usize + 1, "minute")
         ),
     ))
 }

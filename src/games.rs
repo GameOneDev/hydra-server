@@ -96,15 +96,17 @@ pub async fn resolve(state: &AppState, shop: &str, object_id: &str) -> GameMetad
         }
     }
 
-    lookup(state, shop, object_id, cached.map(|(metadata, _)| metadata)).await
+    let previous = cached.map(|(metadata, _)| metadata);
+    lookup(state, shop, object_id, previous).await.0
 }
 
 /// Ask the store again, whatever is cached and however recently the last
 /// attempt failed.
 ///
 /// The operator's "Refresh metadata" button on a game, and one entry in the
-/// refresh job's batch.
-pub async fn refresh(state: &AppState, shop: &str, object_id: &str) -> GameMetadata {
+/// refresh job's batch. The flag says whether the store gave a name this time:
+/// without one, the name that is returned is the one from before.
+pub async fn refresh(state: &AppState, shop: &str, object_id: &str) -> (GameMetadata, bool) {
     let previous = cached(state, shop, object_id)
         .await
         .map(|(metadata, _)| metadata);
@@ -140,13 +142,16 @@ async fn lookup(
     shop: &str,
     object_id: &str,
     previous: Option<GameMetadata>,
-) -> GameMetadata {
+) -> (GameMetadata, bool) {
     let mut metadata = fetch(state, shop, object_id).await;
+    let found = metadata.name.is_some();
 
-    /* A store lookup that fails doesn't unmake the cover the last one found:
-    the Steam CDN keeps serving art for ids the store API has forgotten. */
-    if metadata.cover_url.is_none() {
-        metadata.cover_url = previous.and_then(|previous| previous.cover_url);
+    /* A store lookup that fails doesn't unmake what the last one found: the
+    Steam CDN keeps serving art for ids the store API has forgotten, and a
+    store that can't be reached says nothing about the game's name. */
+    if let Some(previous) = previous {
+        metadata.name = metadata.name.or(previous.name);
+        metadata.cover_url = metadata.cover_url.or(previous.cover_url);
     }
 
     let cached = sqlx::query(
@@ -169,7 +174,7 @@ async fn lookup(
         tracing::warn!("failed to cache game metadata for {shop}/{object_id}: {err}");
     }
 
-    metadata
+    (metadata, found)
 }
 
 /// A blank string is not a name (or a cover url) — read and write it as the
@@ -390,15 +395,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_refresh_keeps_the_cover_it_had() {
+    async fn a_failed_refresh_keeps_what_it_had() {
         let server = TestServer::start().await;
-        cached_row(&server, "", COVER).await;
+        cached_row(&server, "Known Game", COVER).await;
 
         /* 'game' is no Epic catalogue id, so this refresh comes back with
-        nothing — which is no reason to lose the art the panel is already
-        showing. */
-        let metadata = refresh(&server.state, "epic", "game").await;
+        nothing — which is no reason to lose the name and the art the panel
+        is already showing. */
+        let (metadata, found) = refresh(&server.state, "epic", "game").await;
 
+        assert!(!found, "the store gave no name");
+        assert_eq!(metadata.name.as_deref(), Some("Known Game"));
         assert_eq!(metadata.cover_url.as_deref(), Some(COVER));
         assert_eq!(
             server

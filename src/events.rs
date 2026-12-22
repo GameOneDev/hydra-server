@@ -19,6 +19,11 @@ use chrono::Utc;
 use serde_json::Value;
 use sqlx::Row;
 
+/// "1 save", "3 saves", for the sentences the panel shows as they are.
+pub fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
 /// Where an event came from. Drives the filter chips in the panel.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Category {

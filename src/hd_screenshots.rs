@@ -123,7 +123,7 @@ fn clip(text: &str, max: usize) -> String {
 const PUBLIC_URL_WHY: &str = "When a launcher uploads an image, this server tells it where to \
     send it: HYDRA_SERVER_PUBLIC_URL followed by /storage/\u{2026}. The launcher connects to exactly \
     that address, not to the one it used to reach this server, so it has to work from the \
-    launcher's own computer. (There, localhost means the launcher itself, not this server.)";
+    launcher’s own computer. (There, localhost means the launcher itself, not this server.)";
 
 /// `text` cut to `max` characters, with an ellipsis when it was cut.
 fn shorten(text: &str, max: usize) -> String {
@@ -260,9 +260,9 @@ pub async fn upload_url(
     if growth > 0 {
         if let Err(error) = storage::check_quota(&state, user_id, growth).await {
             let why = if error.status == StatusCode::PAYLOAD_TOO_LARGE {
-                "the account's storage quota is full"
+                "the account’s storage quota is full"
             } else {
-                "the account's storage quota could not be checked"
+                "the account’s storage quota could not be checked"
             };
             return Err(refused(&state, user_id, &screenshot_id, why, error).await);
         }
@@ -286,7 +286,7 @@ pub async fn upload_url(
         "hd_screenshot.upload_started",
         user_id,
         if problem.is_some() {
-            "Upload slot given out, but its address can't be reached"
+            "Upload slot given out, but its address can’t be reached"
         } else {
             "Upload slot given out for a 1080p copy"
         },
@@ -411,9 +411,9 @@ pub async fn save(
             }
 
             let why = if error.status == StatusCode::PAYLOAD_TOO_LARGE {
-                "the account's storage quota is full"
+                "the account’s storage quota is full"
             } else {
-                "the account's storage quota could not be checked"
+                "the account’s storage quota could not be checked"
             };
             return Err(refused(&state, &user.0.id, &screenshot_id, why, error).await);
         }
@@ -1493,7 +1493,7 @@ mod tests {
         assert_eq!(started[0].0, "hd_screenshot.upload_started");
         assert_eq!(started[0].1, "warning");
         assert!(
-            started[0].2.contains("can't be reached"),
+            started[0].2.contains("can’t be reached"),
             "{}",
             started[0].2
         );

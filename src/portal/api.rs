@@ -81,24 +81,6 @@ async fn overview(State(state): State<AppState>, portal: PortalSession) -> ApiRe
     .fetch_one(&state.pool)
     .await?;
 
-    let devices = sqlx::query(
-        "SELECT hostname, platform, MAX(at) AS last_seen_at, COUNT(*) AS items
-         FROM (
-             SELECT hostname, platform, updated_at AS at FROM cloud_save_snapshots
-              WHERE user_id = ?1 AND hostname IS NOT NULL AND hostname <> ''
-             UNION ALL
-             SELECT hostname, platform, created_at FROM artifacts
-              WHERE user_id = ?1 AND hostname <> ''
-             UNION ALL
-             SELECT hostname, platform, updated_at FROM emulation_saves
-              WHERE user_id = ?1 AND hostname IS NOT NULL AND hostname <> ''
-         )
-         GROUP BY hostname ORDER BY last_seen_at DESC",
-    )
-    .bind(&portal.user_id)
-    .fetch_all(&state.pool)
-    .await?;
-
     let activity = sqlx::query(&format!(
         "SELECT {} {} WHERE e.user_id = ? AND e.category = 'sync' ORDER BY e.at DESC LIMIT 15",
         crate::events::EVENT_COLUMNS,
@@ -131,14 +113,22 @@ async fn overview(State(state): State<AppState>, portal: PortalSession) -> ApiRe
             { "key": "souvenirs", "label": "Souvenirs", "bytes": row.get::<i64, _>("souvenir_bytes") },
             { "key": "hdScreenshots", "label": "HD screenshots", "bytes": row.get::<i64, _>("hd_screenshot_bytes") },
         ],
-        "devices": devices.iter().map(|row| json!({
-            "hostname": row.get::<Option<String>, _>("hostname"),
-            "platform": row.get::<Option<String>, _>("platform"),
-            "items": row.get::<i64, _>("items"),
-            "lastSeenAt": row.get::<Option<String>, _>("last_seen_at"),
-        })).collect::<Vec<_>>(),
-        "activity": activity.iter().map(crate::events::row_json).collect::<Vec<_>>(),
+        "devices": crate::admin::devices(&state, &portal.user_id).await?,
+        "activity": activity.iter().map(own_event).collect::<Vec<_>>(),
     })))
+}
+
+/// An event as its subject may see it. Who caused it, from which address, and
+/// the detail behind it stay with the operator: for a reported souvenir those
+/// name the person who reported it and what they wrote.
+fn own_event(row: &sqlx::sqlite::SqliteRow) -> Value {
+    let mut event = crate::events::row_json(row);
+    if let Some(fields) = event.as_object_mut() {
+        for private in ["actor", "detail", "ip"] {
+            fields.remove(private);
+        }
+    }
+    event
 }
 
 /// Every save the signed-in user has here, all three kinds in one list.
@@ -341,32 +331,9 @@ async fn library(State(state): State<AppState>, portal: PortalSession) -> ApiRes
 }
 
 async fn playtime(State(state): State<AppState>, portal: PortalSession) -> ApiResult<Json<Value>> {
-    let since = (chrono::Utc::now().date_naive() - chrono::Duration::days(363)).to_string();
-
-    let rows = sqlx::query(
-        "SELECT p.day, SUM(p.seconds) AS seconds,
-                (SELECT COALESCE(g.name, p2.object_id) FROM playtime_daily p2
-                 LEFT JOIN game_metadata g ON g.shop = p2.shop AND g.object_id = p2.object_id
-                 WHERE p2.user_id = p.user_id AND p2.day = p.day
-                 ORDER BY p2.seconds DESC LIMIT 1) AS top_game
-         FROM playtime_daily p
-         WHERE p.user_id = ? AND p.day >= ?
-         GROUP BY p.day ORDER BY p.day ASC",
-    )
-    .bind(&portal.user_id)
-    .bind(&since)
-    .fetch_all(&state.pool)
-    .await?;
-
-    Ok(Json(json!(rows
-        .iter()
-        .map(|row| json!({
-            "day": row.get::<String, _>("day"),
-            "totalSeconds": row.get::<i64, _>("seconds"),
-            "games": [{ "name": row.get::<Option<String>, _>("top_game"),
-                        "seconds": row.get::<i64, _>("seconds") }],
-        }))
-        .collect::<Vec<_>>())))
+    let days =
+        crate::playtime::by_day(&state, crate::playtime::GRID_DAYS, Some(&portal.user_id)).await?;
+    Ok(Json(days))
 }
 
 // ---------------------------------------------------------------------------
@@ -594,4 +561,43 @@ async fn delete_emulation_save(
     .await;
 
     Ok(Json(json!({ "ok": true, "freedBytes": size })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestServer;
+
+    /// A report names the person who made it. The player whose picture was
+    /// reported reads this feed, and must not learn who that was.
+    #[tokio::test]
+    async fn the_activity_does_not_say_who_reported_a_souvenir() {
+        let server = TestServer::start().await;
+        server.add_user("owner").await;
+        crate::events::record(
+            &server.state,
+            Event::sync(
+                "souvenir.reported",
+                "owner",
+                "A souvenir was reported (spam)",
+            )
+            .actor("user:reporter")
+            .ip(Some("203.0.113.9".into()))
+            .detail(json!({ "reporterUserId": "reporter", "description": "their words" })),
+        )
+        .await;
+
+        let portal = PortalSession {
+            user_id: "owner".into(),
+        };
+        let Json(data) = overview(State(server.state.clone()), portal)
+            .await
+            .expect("the overview");
+
+        assert_eq!(data["activity"][0]["kind"], "souvenir.reported");
+        let sent = data["activity"].to_string();
+        for private in ["reporter\"", "their words", "203.0.113.9"] {
+            assert!(!sent.contains(private), "{private} reached the player");
+        }
+    }
 }

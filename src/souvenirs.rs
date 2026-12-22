@@ -1204,8 +1204,8 @@ pub async fn delete_for_game(
         "souvenir.deleted",
         user_id,
         format!(
-            "Deleted {} souvenir(s) with an achievement reset",
-            rows.len()
+            "Deleted {} with an achievement reset",
+            crate::events::counted(rows.len(), "souvenir")
         ),
     )
     .detail(json!({ "remoteGameId": remote_game_id, "count": rows.len() }))

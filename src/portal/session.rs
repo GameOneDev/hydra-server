@@ -165,7 +165,7 @@ async fn login(
         Ok(user) => user,
         Err(error) => {
             let message = if error.status == StatusCode::UNAUTHORIZED {
-                ApiError::unauthorized("that sign-in didn't work")
+                ApiError::unauthorized("that sign-in didn’t work")
             } else {
                 error
             };
@@ -180,7 +180,7 @@ async fn login(
         .user_allowed(&user.id, user.username.as_deref());
     if !allowed {
         return Err(ApiError::forbidden(
-            "this account isn't allowed on this server",
+            "this account isn’t allowed on this server",
         ));
     }
 
@@ -224,7 +224,7 @@ async fn fail(state: &AppState, ip: &str, error: ApiError) -> ApiError {
     match locked {
         Some(_) => ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
-            "too many failed attempts — try again later",
+            "Too many failed attempts. Try again later.",
         ),
         None => error,
     }
@@ -283,7 +283,7 @@ async fn exchange_credentials(
             tracing::warn!("official API unreachable during portal sign-in: {err}");
             ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "can't reach the official Hydra API right now",
+                "can’t reach the official Hydra API right now",
             )
         })?;
 
@@ -293,7 +293,7 @@ async fn exchange_credentials(
         precisely — the operator can hand out portal links instead. */
         return Err(ApiError::new(
             StatusCode::NOT_IMPLEMENTED,
-            "this server's Hydra API doesn't accept password sign-in — ask the server admin for a portal link",
+            "This server’s Hydra API doesn’t accept password sign-in. Ask the server admin for a portal link.",
         ));
     }
     if !status.is_success() {
@@ -346,7 +346,7 @@ async fn link_sign_in(
         &DecodingKey::from_secret(state.config.secret.as_bytes()),
         &Validation::new(Algorithm::HS256),
     )
-    .map_err(|_| ApiError::unauthorized("this link has expired — ask for a new one"))?
+    .map_err(|_| ApiError::unauthorized("This link has expired. Ask for a new one."))?
     .claims;
 
     if claims.typ != "portal-link" {

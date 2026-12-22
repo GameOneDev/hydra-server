@@ -85,7 +85,7 @@ impl Metric {
         match self {
             Metric::PendingUploads => "abandoned uploads",
             Metric::UnresolvedGames => "games with no name",
-            Metric::ExpiredEvents => "events past the retention window",
+            Metric::ExpiredEvents => "events old enough to delete",
             Metric::DatabaseBytes => "database size",
             Metric::FreeDiskBytes => "free disk space",
         }
@@ -312,10 +312,10 @@ impl Trigger {
                     return Err("the run time has to be a minute of the day".to_string());
                 }
                 if weekday.is_some_and(|weekday| !(0..7).contains(&weekday)) {
-                    return Err("that isn't a day of the week".to_string());
+                    return Err("that isn’t a day of the week".to_string());
                 }
                 if day.is_some_and(|day| !(1..=31).contains(&day)) {
-                    return Err("that isn't a day of the month".to_string());
+                    return Err("that isn’t a day of the month".to_string());
                 }
                 Ok(())
             }
@@ -325,7 +325,7 @@ impl Trigger {
                 delay_minutes,
             } => {
                 if task == owner {
-                    return Err("a task can't wait for itself".to_string());
+                    return Err("a task can’t wait for itself".to_string());
                 }
                 if !crate::jobs::find(task).is_some_and(|job| job.schedulable) {
                     return Err(format!("there is no task called {task}"));
@@ -342,7 +342,7 @@ impl Trigger {
                     );
                 }
                 if kinds.iter().any(|kind| kind.trim().is_empty()) {
-                    return Err("an event kind can't be blank".to_string());
+                    return Err("an event kind can’t be blank".to_string());
                 }
                 bounded_delay(*min_gap_minutes)
             }
@@ -352,7 +352,7 @@ impl Trigger {
                 ..
             } => {
                 if *value < 0 {
-                    return Err("a threshold can't be negative".to_string());
+                    return Err("a threshold can’t be negative".to_string());
                 }
                 bounded_delay(*min_gap_minutes)
             }
@@ -496,7 +496,7 @@ pub fn clock(at_minute: i64) -> String {
     format!("{:02}:{:02}", at / 60, at % 60)
 }
 
-fn bytes_label(bytes: i64) -> String {
+pub fn bytes_label(bytes: i64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
     let mut unit = 0;

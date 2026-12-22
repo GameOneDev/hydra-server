@@ -3,6 +3,7 @@
 
 use super::AdminSession;
 use crate::error::ApiResult;
+use crate::events::counted;
 use crate::state::AppState;
 use axum::extract::{Query, State};
 use axum::routing::get;
@@ -251,73 +252,113 @@ async fn overview(State(state): State<AppState>, _admin: AdminSession) -> ApiRes
     /* Alerts are the panel's reason to be checked at all: each is a condition
     an operator would want to act on, with the screen that acts on it. */
     let mut alerts: Vec<Value> = Vec::new();
+    let mut alert = |level: &str, title: String, detail: String, label: &str, route: &str| {
+        alerts.push(json!({
+            "level": level,
+            "title": title,
+            "detail": detail,
+            "action": { "label": label, "route": route },
+        }));
+    };
+
+    if missing_blobs > 0 {
+        alert(
+            "critical",
+            format!("{} missing from disk", counted(missing_blobs as usize, "save file")),
+            "A cloud save lists files this server no longer has, so restoring it would come back incomplete.".into(),
+            "Check integrity",
+            "#/storage",
+        );
+    }
     if !failed_tasks.is_empty() {
         let titles: Vec<&str> = failed_tasks
             .iter()
             .filter_map(|id| crate::jobs::find(id).map(|job| job.title))
             .collect();
-        alerts.push(json!({
-            "level": "warning",
-            "title": format!("{} scheduled task(s) failed on their last run", failed_tasks.len()),
-            "detail": format!("{}. The task's own log says what went wrong.", titles.join(", ")),
-            "action": { "label": "Open the schedule", "route": "#/schedule" },
-        }));
-    }
-    if stuck_snapshots > 0 {
-        alerts.push(json!({
-            "level": "warning",
-            "title": format!("{stuck_snapshots} cloud save upload(s) never finished"),
-            "detail": format!("Pending for more than {STALE_UPLOAD_HOURS}h. They hold no data the launcher can restore and are swept automatically on the owner's next upload."),
-            "action": { "label": "Run the sweep", "route": "#/maintenance" },
-        }));
-    }
-    if stuck_backups > 0 {
-        alerts.push(json!({
-            "level": "warning",
-            "title": format!("{stuck_backups} legacy backup(s) stuck mid-upload"),
-            "detail": "Created more than a day ago and still not uploaded — the launcher likely died mid-transfer.",
-            "action": { "label": "Review backups", "route": "#/saves?type=legacy&state=pending" },
-        }));
-    }
-    if stuck_souvenirs > 0 {
-        alerts.push(json!({
-            "level": "warning",
-            "title": format!("{stuck_souvenirs} souvenir upload(s) never finished"),
-            "detail": format!("Reserved more than {STALE_UPLOAD_HOURS}h ago and never claimed by an achievement sync. They show on nobody's profile; the sweep reclaims their space."),
-            "action": { "label": "Run the sweep", "route": "#/maintenance" },
-        }));
+        /* One failure goes straight to its log. */
+        let route = match failed_tasks.as_slice() {
+            [only] => format!("#/schedule?task={only}"),
+            _ => "#/schedule".into(),
+        };
+        alert(
+            "warning",
+            format!(
+                "{} failed last time",
+                counted(failed_tasks.len(), "scheduled task")
+            ),
+            format!(
+                "{}. The log of the run says what went wrong.",
+                titles.join(", ")
+            ),
+            "See the log",
+            &route,
+        );
     }
     if open_reports > 0 {
-        alerts.push(json!({
-            "level": "warning",
-            "title": format!("{open_reports} reported souvenir(s) waiting for a decision"),
-            "detail": "Players flagged a screenshot on a profile. Look at the picture and the reasons, then dismiss the reports, hide the picture or delete it.",
-            "action": { "label": "Review reports", "route": "#/reports" },
-        }));
-    }
-    if missing_blobs > 0 {
-        alerts.push(json!({
-            "level": "critical",
-            "title": format!("{missing_blobs} cloud save file(s) have no stored bytes"),
-            "detail": "A committed snapshot references content this server can't produce, so a restore would come back incomplete.",
-            "action": { "label": "Check integrity", "route": "#/storage" },
-        }));
+        alert(
+            "warning",
+            format!(
+                "{} to review",
+                counted(open_reports as usize, "reported souvenir")
+            ),
+            "A player flagged a screenshot on someone’s profile. You can keep it, hide it or delete it.".into(),
+            "Review reports",
+            "#/reports",
+        );
     }
     if over_quota > 0 {
-        alerts.push(json!({
-            "level": "warning",
-            "title": format!("{over_quota} user(s) at their storage quota"),
-            "detail": "Their next upload is refused until they free space or the quota is raised.",
-            "action": { "label": "Review users", "route": "#/users?sort=storage" },
-        }));
+        alert(
+            "warning",
+            format!("{} out of space", counted(over_quota as usize, "user")),
+            "New uploads are refused until they free some space or their quota is raised.".into(),
+            "Review users",
+            "#/users?sort=storage",
+        );
+    }
+    if stuck_snapshots > 0 {
+        alert(
+            "warning",
+            format!(
+                "{} never finished uploading",
+                counted(stuck_snapshots as usize, "cloud save")
+            ),
+            format!("Started more than {STALE_UPLOAD_HOURS} hours ago. Nothing can be restored from an unfinished save. The sweep clears it."),
+            "Open the sweep",
+            "#/schedule?task=sweep-pending",
+        );
+    }
+    if stuck_backups > 0 {
+        alert(
+            "warning",
+            format!(
+                "{} never finished uploading",
+                counted(stuck_backups as usize, "save backup")
+            ),
+            format!("Started more than {STALE_UPLOAD_HOURS} hours ago. The launcher probably closed in the middle of it."),
+            "Review backups",
+            "#/saves?type=legacy&state=pending",
+        );
+    }
+    if stuck_souvenirs > 0 {
+        alert(
+            "warning",
+            format!(
+                "{} never finished uploading",
+                counted(stuck_souvenirs as usize, "souvenir")
+            ),
+            format!("Started more than {STALE_UPLOAD_HOURS} hours ago. They show on nobody’s profile. The sweep frees their space."),
+            "Open the sweep",
+            "#/schedule?task=sweep-pending",
+        );
     }
     if blocked > 0 {
-        alerts.push(json!({
-            "level": "info",
-            "title": format!("{blocked} blocked user(s)"),
-            "detail": "Blocked users keep their data but can't sync.",
-            "action": { "label": "Review users", "route": "#/users?status=blocked" },
-        }));
+        alert(
+            "info",
+            counted(blocked as usize, "blocked user"),
+            "They keep what they stored but can’t sync.".into(),
+            "Review users",
+            "#/users?status=blocked",
+        );
     }
 
     Ok(Json(json!({
@@ -401,7 +442,7 @@ pub(crate) fn storage_breakdown(
     hd_screenshots: i64,
 ) -> Vec<Value> {
     vec![
-        json!({ "key": "cloudSaves", "label": "Cloud saves (v2)", "bytes": cloud }),
+        json!({ "key": "cloudSaves", "label": "Cloud saves", "bytes": cloud }),
         json!({ "key": "backups", "label": "Save backups", "bytes": backups }),
         json!({ "key": "emulationSaves", "label": "Emulation saves", "bytes": emulation }),
         json!({ "key": "artwork", "label": "Custom images", "bytes": artwork }),
@@ -430,10 +471,15 @@ async fn trends(
         .to_string();
 
     /* substr(at, 1, 10) turns an RFC3339 timestamp into its calendar day
-    without pulling every row into memory to parse it. */
+    without pulling every row into memory to parse it. The size of an event
+    counts only where it is something a launcher sent: deletions carry the
+    bytes they freed, and a database backup its own size. */
     let rows = sqlx::query(
         "SELECT substr(at, 1, 10) AS day, category, COUNT(*) AS events,
-                COALESCE(SUM(size_bytes), 0) AS bytes
+                COALESCE(SUM(CASE WHEN kind IN (
+                    'cloud_save.committed', 'backup.created', 'emulation_save.synced',
+                    'souvenir.synced', 'hd_screenshot.uploaded'
+                ) THEN size_bytes END), 0) AS bytes
          FROM events
          WHERE substr(at, 1, 10) >= ?
          GROUP BY day, category ORDER BY day ASC",
@@ -517,82 +563,59 @@ struct PlaytimeQuery {
     user_id: Option<String>,
 }
 
-/// Days with playtime keep only their biggest games in the payload; the
-/// tooltip never shows more than a few anyway.
-const HEATMAP_GAMES_PER_DAY: usize = 3;
-
-/// GET /admin/api/playtime?days=364[&userId=…] — daily playtime buckets,
+/// GET /admin/api/playtime?days=372[&userId=…] — daily playtime buckets,
 /// aggregated across every user unless a userId is given.
 async fn playtime_heatmap(
     State(state): State<AppState>,
     _admin: AdminSession,
     Query(query): Query<PlaytimeQuery>,
 ) -> ApiResult<Json<Value>> {
-    let days = query.days.unwrap_or(364).clamp(1, 366);
-    let since = (Utc::now().date_naive() - Duration::days(days - 1)).to_string();
+    const MOST: i64 = crate::playtime::GRID_DAYS;
+    let days = query.days.unwrap_or(MOST).clamp(1, MOST);
+    let value = crate::playtime::by_day(&state, days, query.user_id.as_deref()).await?;
+    Ok(Json(value))
+}
 
-    let mut sql = String::from(
-        "SELECT p.day, p.shop, p.object_id, SUM(p.seconds) AS seconds,
-            COUNT(DISTINCT p.user_id) AS player_count, g.name AS game_name
-         FROM playtime_daily p
-         LEFT JOIN game_metadata g ON g.shop = p.shop AND g.object_id = p.object_id
-         WHERE p.day >= ?",
-    );
-    if query.user_id.is_some() {
-        sql.push_str(" AND p.user_id = ?");
-    }
-    sql.push_str(" GROUP BY p.day, p.shop, p.object_id ORDER BY p.day ASC, seconds DESC");
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestServer;
 
-    let mut db_query = sqlx::query(&sql).bind(&since);
-    if let Some(user_id) = &query.user_id {
-        db_query = db_query.bind(user_id);
-    }
-    let rows = db_query.fetch_all(&state.pool).await?;
+    #[tokio::test]
+    async fn uploaded_bytes_are_what_launchers_sent() {
+        let server = TestServer::start().await;
+        let now = Utc::now().to_rfc3339();
+        for (kind, category, bytes) in [
+            ("cloud_save.committed", "sync", 1),
+            ("backup.created", "sync", 10),
+            ("emulation_save.synced", "sync", 100),
+            ("souvenir.synced", "sync", 1_000),
+            ("hd_screenshot.uploaded", "sync", 10_000),
+            ("cloud_save.deleted", "sync", 100_000),
+            ("admin.user.deleted", "admin", 100_000),
+            ("system.backup", "system", 100_000),
+        ] {
+            server
+                .execute(&format!(
+                    "INSERT INTO events (at, kind, category, summary, size_bytes)
+                     VALUES ('{now}', '{kind}', '{category}', '', {bytes})"
+                ))
+                .await;
+        }
 
-    /* Distinct players per day can't be derived from the per-game grouping
-    above (one player may appear under several games). */
-    let mut players_by_day: std::collections::BTreeMap<String, i64> = Default::default();
-    if query.user_id.is_none() {
-        let player_rows = sqlx::query(
-            "SELECT day, COUNT(DISTINCT user_id) AS player_count
-             FROM playtime_daily WHERE day >= ? GROUP BY day",
+        let Json(data) = trends(
+            State(server.state.clone()),
+            AdminSession { expires_at: 0 },
+            Query(TrendsQuery { days: None }),
         )
-        .bind(&since)
-        .fetch_all(&state.pool)
-        .await?;
+        .await
+        .expect("the trends");
 
-        for row in player_rows {
-            players_by_day.insert(row.get("day"), row.get("player_count"));
-        }
+        let today = &data["series"][0];
+        assert_eq!(today["bytes"], 11_111);
+        assert_eq!(
+            (&today["sync"], &today["admin"], &today["system"]),
+            (&json!(6), &json!(1), &json!(1))
+        );
     }
-
-    /* Totals count every game; the games list keeps only the biggest ones
-    (rows arrive seconds DESC within each day). */
-    let mut by_day: std::collections::BTreeMap<String, (i64, Vec<Value>)> = Default::default();
-    for row in rows {
-        let day: String = row.get("day");
-        let seconds: i64 = row.get("seconds");
-        let (total, games) = by_day.entry(day).or_default();
-        *total += seconds;
-        if games.len() < HEATMAP_GAMES_PER_DAY {
-            games.push(json!({
-                "shop": row.get::<String, _>("shop"),
-                "objectId": row.get::<String, _>("object_id"),
-                "name": row.get::<Option<String>, _>("game_name"),
-                "seconds": seconds,
-            }));
-        }
-    }
-
-    Ok(Json(json!(by_day
-        .into_iter()
-        .map(|(day, (total, games))| {
-            json!({
-                "day": day.clone(),
-                "totalSeconds": total,
-                "playerCount": players_by_day.get(&day).copied().unwrap_or(1),
-                "games": games,
-            })
-        })
-        .collect::<Vec<_>>())))
 }

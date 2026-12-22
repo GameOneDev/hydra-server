@@ -98,6 +98,10 @@ async fn main() {
         .await
         .expect("failed to run migrations");
 
+    if let Err(err) = webhooks::forget_addresses(&pool).await {
+        tracing::warn!("failed to take webhook addresses out of the history: {err}");
+    }
+
     if config.admin_password.is_empty() {
         tracing::warn!("HYDRA_ADMIN_PASSWORD not set — admin panel is disabled");
     }
