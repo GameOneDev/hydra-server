@@ -161,6 +161,9 @@ pub async fn sync(
         .bind(&payload.id)
         .execute(&state.pool)
         .await?;
+
+        let unlocked = merged.iter().filter(|entry| unlock_time(entry).is_some());
+        crate::achievement_totals::outgrown(&state, shop, object_id, unlocked.count()).await?;
     }
 
     let souvenirs = crate::souvenirs::claim_from_sync(

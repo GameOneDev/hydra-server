@@ -8,6 +8,7 @@
 - Ask before leaving *Settings*, a user's page, a webhook or a task with unsaved changes, also when signing out, reloading or closing the tab.
 - Name downloads from the panel and the portal after what is in them, like `Hades (Before the boss).tar`. They were saved under a long random token.
 - Open the portal's sign-in screen, with the reason, when a portal link has expired. It ended on a bare error.
+- Show how many achievements a game really has. Launchers sync only the unlocked ones, and that list was counted as the total, so every game looked finished. The server now asks Steam for the total of each Steam game (`api.steampowered.com`, only the app ID is sent) and checks again every week; a game without a known total shows just the number unlocked.
 - Find users by their handle in *Saves* and *History*; the search only knew display names.
 - Say in words what starts a task ("when an event about cloud saves is recorded") and what was deleted from an account. History showed internal names.
 - Warn a player who deletes the last cloud save of a game, and stop promising that a newer one stays when there is none.

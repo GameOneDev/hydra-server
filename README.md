@@ -164,6 +164,11 @@ machines it syncs from (hostname, platform, last seen), its top games, and
 tabs for saves, achievements, custom images, shares, download sources and
 activity. Blocking, per-user limits (see below), a per-category data purge and
 full deletion live there too, with byte counts reported for whatever was freed.
+Launchers sync only the achievements a player unlocked, so the server asks the
+Steam Web API (`api.steampowered.com`, no key, only the app id is sent) how many
+each Steam game has, shortly after the game first syncs and once a week after
+that. Where no total is known, as for games from other stores, the list
+shows only the number unlocked.
 
 **Saves** — every stored save on the server in one filterable table, across
 all three generations: Cloud Save V2 snapshots, legacy tarball backups and

@@ -409,6 +409,20 @@ export const quotaTone = (ratio) => (ratio >= 1 ? "bad" : ratio >= 0.85 ? "warn"
 
 const BLOCKS = 15;
 
+/** A game's achievements as "34 of 50". Launchers send only the unlocked ones,
+ *  and the total is null where no store gives it; then it is just "34". */
+export function unlockedOf({ unlocked, total }) {
+  return total ? `${fmt.number(unlocked)} of ${fmt.number(total)}` : fmt.number(unlocked);
+}
+
+export function unlockedShare({ unlocked, total }) {
+  if (!total) return h("span", { class: "faint", text: "Total unknown" });
+  const share = unlocked / total;
+  /* 292 of 293 is not 100%, and 1 of 293 not 0%. */
+  const shown = share > 0 && share < 1 ? Math.min(0.99, Math.max(0.01, share)) : share;
+  return meter(share, { label: `${fmt.percent(shown)} unlocked` });
+}
+
 /**
  * The block meter: fifteen blocks, like a memory card, the last one filled to
  * the exact share. `wide` is the full-width one a screen shows its quota with.

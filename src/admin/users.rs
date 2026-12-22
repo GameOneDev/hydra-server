@@ -273,13 +273,14 @@ async fn library(
     let achievements = sqlx::query(
         "SELECT ga.remote_game_id, ga.shop, ga.object_id, ga.updated_at,
                 ga.has_active_steam_import,
-                json_array_length(ga.achievements) AS total,
+                t.total,
                 (SELECT COUNT(*) FROM json_each(ga.achievements) entry
                   WHERE json_extract(entry.value, '$.unlockTime') IS NOT NULL
                      OR json_extract(entry.value, '$.unlockedAt') IS NOT NULL) AS unlocked,
                 g.name AS game_name, g.cover_url AS game_cover_url
          FROM game_achievements ga
          LEFT JOIN game_metadata g ON g.shop = ga.shop AND g.object_id = ga.object_id
+         LEFT JOIN game_achievement_totals t ON t.shop = ga.shop AND t.object_id = ga.object_id
          WHERE ga.user_id = ? ORDER BY ga.updated_at DESC",
     )
     .bind(&id)
@@ -337,7 +338,7 @@ async fn library(
         "achievements": achievements.iter().map(|row| json!({
             "remoteGameId": row.get::<String, _>("remote_game_id"),
             "game": super::game_ref(row),
-            "total": row.get::<i64, _>("total"),
+            "total": crate::achievement_totals::total(row),
             "unlocked": row.get::<i64, _>("unlocked"),
             /* Null on a game that hasn't synced since the column existed,
                which the panel shows the same as not imported. */
@@ -879,6 +880,55 @@ mod tests {
         .expect("the library");
 
         assert_eq!(data["souvenirs"][0]["reports"], 1);
+    }
+
+    /// A launcher syncs only what was unlocked, so the length of that list
+    /// says nothing about how many there are.
+    #[tokio::test]
+    async fn an_achievement_total_is_the_stores_or_unknown() {
+        let server = TestServer::start().await;
+        server
+            .execute(
+                "INSERT INTO game_achievements
+                    (user_id, remote_game_id, shop, object_id, achievements, updated_at)
+                 VALUES ('alice', 'known', 'steam', '1', '[{\"name\":\"A\",\"unlockTime\":1}]', '2026-04'),
+                        ('alice', 'no-answer', 'steam', '2', '[{\"name\":\"A\",\"unlockTime\":1}]', '2026-03'),
+                        ('alice', 'not-asked', 'epic', '1', '[{\"name\":\"A\",\"unlockTime\":1}]', '2026-02'),
+                        ('alice', 'shrunk', 'steam', '3',
+                         '[{\"name\":\"A\",\"unlockTime\":1},{\"name\":\"B\",\"unlockTime\":2}]', '2026-01')",
+            )
+            .await;
+        server
+            .execute(
+                "INSERT INTO game_achievement_totals (shop, object_id, total, check_again_at)
+                 VALUES ('steam', '1', 50, '2026'), ('steam', '2', NULL, '2026'),
+                        ('steam', '3', 1, '2026')",
+            )
+            .await;
+
+        let Json(data) = library(
+            State(server.state.clone()),
+            AdminSession { expires_at: 0 },
+            Path("alice".into()),
+        )
+        .await
+        .expect("the library");
+
+        let totals: Vec<_> = data["achievements"]
+            .as_array()
+            .expect("the games")
+            .iter()
+            .map(|game| (game["unlocked"].as_i64(), game["total"].as_i64()))
+            .collect();
+        assert_eq!(
+            totals,
+            [
+                (Some(1), Some(50)),
+                (Some(1), None),
+                (Some(1), None),
+                (Some(2), None),
+            ]
+        );
     }
 
     /// The sentence is for people, the detail for whoever filters by it.

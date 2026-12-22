@@ -28,6 +28,8 @@ import {
   tabs,
   trouble,
   twoLines,
+  unlockedOf,
+  unlockedShare,
   withUnit,
 } from "/assets/shared/js/components/ui.js";
 import { playtime, treemap, zoomBand } from "/assets/shared/js/components/charts.js";
@@ -452,10 +454,11 @@ function achievementsTab(ctx) {
       {
         key: "unlocked",
         label: "Unlocked",
-        width: 96,
-        render: (row) => twoLines(`${fmt.number(row.unlocked)} of ${fmt.number(row.total)}`, fold("synced", ago(row.updatedAt))),
+        width: 128,
+        tight: 96,
+        render: (row) => twoLines(unlockedOf(row), fold("synced", ago(row.updatedAt))),
       },
-      { key: "share", label: "", title: "Share unlocked", width: 164, drop: 2, render: (row) => meter(row.total ? row.unlocked / row.total : 0) },
+      { key: "share", label: "", title: "Share unlocked", width: 164, drop: 2, render: unlockedShare },
       { key: "synced", label: "Synced", width: 124, drop: 1, render: (row) => agoAndDay(row.updatedAt) },
     ],
   });

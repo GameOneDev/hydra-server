@@ -1,3 +1,4 @@
+mod achievement_totals;
 mod achievements;
 mod admin;
 mod artifacts;
@@ -140,6 +141,7 @@ async fn main() {
     };
 
     schedule::spawn(app_state.clone());
+    achievement_totals::spawn(app_state.clone());
 
     events::record(
         &app_state,

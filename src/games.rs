@@ -353,8 +353,15 @@ mod tests {
         things that may no longer exist, and a hidden game is a preference
         the panel never shows a name for; a game link is the library's own
         record of which copies go together, kept for every game the user
-        owns rather than for anything stored here. */
-        const EXCLUDED: &[&str] = &["game_metadata", "events", "hidden_games", "game_links"];
+        owns rather than for anything stored here; an achievement total is
+        another answer cached per game, for games known from elsewhere. */
+        const EXCLUDED: &[&str] = &[
+            "game_metadata",
+            "events",
+            "hidden_games",
+            "game_links",
+            "game_achievement_totals",
+        ];
 
         let server = TestServer::start().await;
         let tables: Vec<String> = sqlx::query_scalar(

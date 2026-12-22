@@ -4,7 +4,7 @@
 import { fill, h } from "/assets/shared/js/dom.js";
 import * as fmt from "/assets/shared/js/format.js";
 import { api } from "/assets/shared/js/api.js";
-import { act, ago, agoAndDay, button, confirm, empty, gameCell, iconButton, meter, section, shot, twoLines } from "/assets/shared/js/components/ui.js";
+import { act, ago, agoAndDay, button, confirm, empty, gameCell, iconButton, section, shot, twoLines, unlockedOf, unlockedShare } from "/assets/shared/js/components/ui.js";
 import { createTable, fold } from "/assets/shared/js/components/table.js";
 
 /* The launcher takes a souvenir for every achievement, so there can be
@@ -199,8 +199,9 @@ function achievementsTable() {
       {
         key: "unlocked",
         label: "Unlocked",
-        width: 96,
-        render: (row) => twoLines(`${fmt.number(row.unlocked)} of ${fmt.number(row.total)}`, fold("synced", ago(row.updatedAt))),
+        width: 128,
+        tight: 96,
+        render: (row) => twoLines(unlockedOf(row), fold("synced", ago(row.updatedAt))),
       },
       {
         key: "progress",
@@ -208,10 +209,7 @@ function achievementsTable() {
         title: "Progress",
         width: 196,
         drop: 2,
-        render: (row) => {
-          const share = row.total ? row.unlocked / row.total : 0;
-          return meter(share, { label: `${fmt.percent(share)} unlocked` });
-        },
+        render: unlockedShare,
       },
       { key: "synced", label: "Synced", width: 136, drop: 1, render: (row) => agoAndDay(row.updatedAt) },
     ],
