@@ -614,6 +614,49 @@ pub fn storage_path(state: &AppState, key: &str) -> std::path::PathBuf {
     state.config.storage_dir().join(key)
 }
 
+/// What the person who deletes a save was told about it.
+#[derive(Debug, Default, Deserialize)]
+pub struct DeleteQuery {
+    /// "pending" for an unfinished upload. It can finish between the list and
+    /// the click, and then it is a save that nobody agreed to lose.
+    pub state: Option<String>,
+}
+
+/// Deletes the row of one save, for the panel and the portal. `table` is one of
+/// the three that hold saves.
+pub async fn delete_save_row(
+    state: &AppState,
+    table: &str,
+    id: &str,
+    query: &DeleteQuery,
+) -> ApiResult<()> {
+    let unfinished = match table {
+        "cloud_save_snapshots" => "status = 'pending'",
+        "artifacts" | "emulation_saves" => "is_uploaded = 0",
+        _ => return Err(ApiError::internal("unknown table")),
+    };
+    let only_unfinished = query.state.as_deref() == Some("pending");
+
+    let deleted = sqlx::query(&format!(
+        "DELETE FROM {table} WHERE id = ? AND (? = 0 OR {unfinished})"
+    ))
+    .bind(id)
+    .bind(only_unfinished)
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+
+    if deleted > 0 {
+        Ok(())
+    } else if only_unfinished {
+        Err(ApiError::conflict(
+            "this upload has finished since, so nothing was deleted",
+        ))
+    } else {
+        Err(ApiError::not_found("this save is no longer here"))
+    }
+}
+
 pub async fn delete_object(state: &AppState, key: &str) {
     let path = storage_path(state, key);
     if let Err(err) = tokio::fs::remove_file(&path).await {

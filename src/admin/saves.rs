@@ -354,8 +354,9 @@ async fn download_snapshot_file(
     State(state): State<AppState>,
     _admin: AdminSession,
     Path((id, hash)): Path<(String, String)>,
+    Query(query): Query<downloads::FileQuery>,
 ) -> ApiResult<Redirect> {
-    let url = downloads::snapshot_file_url(&state, &id, &hash).await?;
+    let url = downloads::snapshot_file_url(&state, &id, &hash, query.path.as_deref()).await?;
     Ok(Redirect::temporary(&url))
 }
 
@@ -365,15 +366,13 @@ async fn delete_snapshot(
     State(state): State<AppState>,
     _admin: AdminSession,
     Path(id): Path<String>,
+    Query(query): Query<storage::DeleteQuery>,
 ) -> ApiResult<Json<Value>> {
     let owner = snapshot_owner(&state, &id).await?;
     let before = storage::used_bytes(&state, &owner).await?;
 
+    storage::delete_save_row(&state, "cloud_save_snapshots", &id, &query).await?;
     sqlx::query("DELETE FROM cloud_save_snapshot_files WHERE snapshot_id = ?")
-        .bind(&id)
-        .execute(&state.pool)
-        .await?;
-    sqlx::query("DELETE FROM cloud_save_snapshots WHERE id = ?")
         .bind(&id)
         .execute(&state.pool)
         .await?;
@@ -400,7 +399,7 @@ async fn snapshot_owner(state: &AppState, id: &str) -> ApiResult<String> {
         .bind(id)
         .fetch_optional(&state.pool)
         .await?
-        .ok_or_else(|| ApiError::not_found("snapshot not found"))
+        .ok_or_else(|| ApiError::not_found("this save is no longer here"))
 }
 
 // ---------------------------------------------------------------------------
@@ -411,18 +410,16 @@ async fn delete_artifact(
     State(state): State<AppState>,
     _admin: AdminSession,
     Path(id): Path<String>,
+    Query(query): Query<storage::DeleteQuery>,
 ) -> ApiResult<Json<Value>> {
     let size: Option<i64> =
         sqlx::query_scalar("SELECT artifact_length_in_bytes FROM artifacts WHERE id = ?")
             .bind(&id)
             .fetch_optional(&state.pool)
             .await?;
-    let size = size.ok_or_else(|| ApiError::not_found("backup not found"))?;
+    let size = size.ok_or_else(|| ApiError::not_found("this save is no longer here"))?;
 
-    sqlx::query("DELETE FROM artifacts WHERE id = ?")
-        .bind(&id)
-        .execute(&state.pool)
-        .await?;
+    storage::delete_save_row(&state, "artifacts", &id, &query).await?;
     storage::delete_object(&state, &format!("artifacts/{id}.tar")).await;
 
     crate::events::record(
@@ -499,18 +496,16 @@ async fn delete_emulation_save(
     State(state): State<AppState>,
     _admin: AdminSession,
     Path(id): Path<String>,
+    Query(query): Query<storage::DeleteQuery>,
 ) -> ApiResult<Json<Value>> {
     let size: Option<i64> =
         sqlx::query_scalar("SELECT artifact_length_in_bytes FROM emulation_saves WHERE id = ?")
             .bind(&id)
             .fetch_optional(&state.pool)
             .await?;
-    let size = size.ok_or_else(|| ApiError::not_found("emulation save not found"))?;
+    let size = size.ok_or_else(|| ApiError::not_found("this save is no longer here"))?;
 
-    sqlx::query("DELETE FROM emulation_saves WHERE id = ?")
-        .bind(&id)
-        .execute(&state.pool)
-        .await?;
+    storage::delete_save_row(&state, "emulation_saves", &id, &query).await?;
     storage::delete_object(&state, &format!("emulation-saves/{id}.bin")).await;
 
     crate::events::record(
@@ -538,6 +533,7 @@ async fn download_emulation_save(
 mod tests {
     use super::*;
     use crate::testing::TestServer;
+    use axum::http::StatusCode;
 
     /// The rows show the handle under the name, so the search has to find it.
     #[tokio::test]
@@ -573,5 +569,88 @@ mod tests {
             .expect("the saves");
             assert_eq!(data["total"], expected, "{q}");
         }
+    }
+
+    /// The dialog said there was nothing in it to lose. If the upload finished
+    /// in the meantime, there is.
+    #[tokio::test]
+    async fn an_upload_that_has_finished_is_not_deleted_as_unfinished() {
+        let server = TestServer::start().await;
+        server
+            .execute(
+                "INSERT INTO cloud_save_snapshots
+                    (id, user_id, shop, object_id, version, status, aggregate_hash,
+                     total_size_in_bytes, created_at, updated_at)
+                 VALUES ('save', 'alice', 'steam', '1', 1, 'committed', 'h', 5, '2026', '2026')",
+            )
+            .await;
+        server
+            .execute(
+                "INSERT INTO cloud_save_snapshot_files
+                    (snapshot_id, variant_id, raw_path, relative_path, hash, size_in_bytes,
+                     last_modified_at)
+                 VALUES ('save', 'v', 'raw', 'a.sav', 'aa', 5, '2026')",
+            )
+            .await;
+        server
+            .execute(
+                "INSERT INTO artifacts
+                    (id, user_id, shop, object_id, artifact_length_in_bytes, is_uploaded,
+                     created_at, updated_at)
+                 VALUES ('save', 'alice', 'steam', '1', 5, 1, '2026', '2026')",
+            )
+            .await;
+        server
+            .execute(
+                "INSERT INTO emulation_saves
+                    (id, user_id, platform, emulator, save_identity, artifact_length_in_bytes,
+                     is_uploaded, created_at, updated_at)
+                 VALUES ('save', 'alice', 'ps2', 'pcsx2', 'S', 5, 1, '2026', '2026')",
+            )
+            .await;
+        let left = "SELECT (SELECT COUNT(*) FROM cloud_save_snapshots)
+                         + (SELECT COUNT(*) FROM cloud_save_snapshot_files)
+                         + (SELECT COUNT(*) FROM artifacts)
+                         + (SELECT COUNT(*) FROM emulation_saves)";
+        let delete = |told: Option<&str>| {
+            let state = server.state.clone();
+            let told = told.map(String::from);
+            async move {
+                let query = || {
+                    Query(storage::DeleteQuery {
+                        state: told.clone(),
+                    })
+                };
+                let admin = || AdminSession { expires_at: 0 };
+                let id = || Path("save".to_string());
+                [
+                    delete_snapshot(State(state.clone()), admin(), id(), query()).await,
+                    delete_artifact(State(state.clone()), admin(), id(), query()).await,
+                    delete_emulation_save(State(state.clone()), admin(), id(), query()).await,
+                ]
+                .map(|answer| answer.map(|_| ()).map_err(|error| error.status))
+            }
+        };
+
+        assert_eq!(
+            delete(Some("pending")).await,
+            [Err(StatusCode::CONFLICT); 3],
+            "all three have finished"
+        );
+        assert_eq!(server.scalar::<i64>(left).await, 4, "nothing is lost");
+
+        assert_eq!(delete(None).await, [Ok(()); 3]);
+        assert_eq!(server.scalar::<i64>(left).await, 0);
+        assert_eq!(delete(None).await, [Err(StatusCode::NOT_FOUND); 3]);
+
+        server
+            .execute(
+                "INSERT INTO artifacts
+                    (id, user_id, shop, object_id, artifact_length_in_bytes, is_uploaded,
+                     created_at, updated_at)
+                 VALUES ('save', 'alice', 'steam', '1', 5, 0, '2026', '2026')",
+            )
+            .await;
+        assert_eq!(delete(Some("pending")).await[1], Ok(()), "still unfinished");
     }
 }

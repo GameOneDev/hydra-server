@@ -362,7 +362,7 @@ async fn owned(state: &AppState, table: &str, id: &str, user_id: &str) -> ApiRes
     which ones exist on other accounts. */
     found
         .map(|_| ())
-        .ok_or_else(|| ApiError::not_found("not found"))
+        .ok_or_else(|| ApiError::not_found("this save is no longer here"))
 }
 
 async fn snapshot_files(
@@ -400,10 +400,11 @@ async fn download_snapshot_file(
     State(state): State<AppState>,
     portal: PortalSession,
     Path((id, hash)): Path<(String, String)>,
+    Query(query): Query<downloads::FileQuery>,
 ) -> ApiResult<Redirect> {
     owned(&state, "cloud_save_snapshots", &id, &portal.user_id).await?;
 
-    let url = downloads::snapshot_file_url(&state, &id, &hash).await?;
+    let url = downloads::snapshot_file_url(&state, &id, &hash, query.path.as_deref()).await?;
     Ok(Redirect::temporary(&url))
 }
 
@@ -411,16 +412,14 @@ async fn delete_snapshot(
     State(state): State<AppState>,
     portal: PortalSession,
     Path(id): Path<String>,
+    Query(query): Query<storage::DeleteQuery>,
 ) -> ApiResult<Json<Value>> {
     owned(&state, "cloud_save_snapshots", &id, &portal.user_id).await?;
 
     let before = storage::used_bytes(&state, &portal.user_id).await?;
 
+    storage::delete_save_row(&state, "cloud_save_snapshots", &id, &query).await?;
     sqlx::query("DELETE FROM cloud_save_snapshot_files WHERE snapshot_id = ?")
-        .bind(&id)
-        .execute(&state.pool)
-        .await?;
-    sqlx::query("DELETE FROM cloud_save_snapshots WHERE id = ?")
         .bind(&id)
         .execute(&state.pool)
         .await?;
@@ -457,6 +456,7 @@ async fn delete_backup(
     State(state): State<AppState>,
     portal: PortalSession,
     Path(id): Path<String>,
+    Query(query): Query<storage::DeleteQuery>,
 ) -> ApiResult<Json<Value>> {
     owned(&state, "artifacts", &id, &portal.user_id).await?;
 
@@ -466,10 +466,7 @@ async fn delete_backup(
             .fetch_one(&state.pool)
             .await?;
 
-    sqlx::query("DELETE FROM artifacts WHERE id = ?")
-        .bind(&id)
-        .execute(&state.pool)
-        .await?;
+    storage::delete_save_row(&state, "artifacts", &id, &query).await?;
     storage::delete_object(&state, &format!("artifacts/{id}.tar")).await;
 
     crate::events::record(
@@ -516,6 +513,7 @@ async fn delete_emulation_save(
     State(state): State<AppState>,
     portal: PortalSession,
     Path(id): Path<String>,
+    Query(query): Query<storage::DeleteQuery>,
 ) -> ApiResult<Json<Value>> {
     owned(&state, "emulation_saves", &id, &portal.user_id).await?;
 
@@ -525,10 +523,7 @@ async fn delete_emulation_save(
             .fetch_one(&state.pool)
             .await?;
 
-    sqlx::query("DELETE FROM emulation_saves WHERE id = ?")
-        .bind(&id)
-        .execute(&state.pool)
-        .await?;
+    storage::delete_save_row(&state, "emulation_saves", &id, &query).await?;
     storage::delete_object(&state, &format!("emulation-saves/{id}.bin")).await;
 
     crate::events::record(

@@ -8,27 +8,38 @@
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::storage;
+use serde::Deserialize;
 use sqlx::Row;
 
 /// Room for the browser's own " (1)" below the 255 bytes a file system allows.
 const MAX_NAME_BYTES: usize = 150;
 const MAX_EXTENSION_BYTES: usize = 16;
 
+/// Which of several files with the same content someone asked for.
+#[derive(Debug, Default, Deserialize)]
+pub struct FileQuery {
+    pub path: Option<String>,
+}
+
 /// One file of a cloud save, under the name it has in the game's folder. The
 /// hash has to belong to the snapshot, so this can't be used to read arbitrary
-/// blobs of an arbitrary user.
+/// blobs of an arbitrary user. A save slot and its backup copy share a hash,
+/// and `path` tells them apart.
 pub async fn snapshot_file_url(
     state: &AppState,
     snapshot_id: &str,
     hash: &str,
+    path: Option<&str>,
 ) -> ApiResult<String> {
     let (owner, path): (String, String) = sqlx::query_as(
         "SELECT s.user_id, f.relative_path FROM cloud_save_snapshots s
          JOIN cloud_save_snapshot_files f ON f.snapshot_id = s.id
-         WHERE s.id = ? AND f.hash = ? ORDER BY f.relative_path LIMIT 1",
+         WHERE s.id = ? AND f.hash = ?
+         ORDER BY f.relative_path = ? DESC, f.relative_path LIMIT 1",
     )
     .bind(snapshot_id)
     .bind(hash)
+    .bind(path)
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| ApiError::not_found("snapshot file not found"))?;
@@ -283,6 +294,7 @@ mod tests {
                     (snapshot_id, variant_id, raw_path, relative_path, hash, size_in_bytes,
                      last_modified_at)
                  VALUES ('s', 'v', 'raw', 'slot0/save_00.sav', 'aa', 5, '2026'),
+                        ('s', 'v', 'raw', 'slot0/save_00.sav.bak', 'aa', 5, '2026'),
                         ('s', 'v', 'raw', 'slot1\\save 01.sav', 'bb', 5, '2026')",
             )
             .await;
@@ -315,12 +327,22 @@ mod tests {
                 "ULUS10041DATA00 (2026-03-14).bin",
             ),
             (
-                snapshot_file_url(state, "s", "aa").await,
+                snapshot_file_url(state, "s", "aa", None).await,
                 storage::cloud_save_blob_key("alice", "aa"),
                 "save_00.sav",
             ),
             (
-                snapshot_file_url(state, "s", "bb").await,
+                snapshot_file_url(state, "s", "aa", Some("slot0/save_00.sav.bak")).await,
+                storage::cloud_save_blob_key("alice", "aa"),
+                "save_00.sav.bak",
+            ),
+            (
+                snapshot_file_url(state, "s", "aa", Some("not in this save")).await,
+                storage::cloud_save_blob_key("alice", "aa"),
+                "save_00.sav",
+            ),
+            (
+                snapshot_file_url(state, "s", "bb", None).await,
                 storage::cloud_save_blob_key("alice", "bb"),
                 "save 01.sav",
             ),
@@ -334,7 +356,7 @@ mod tests {
             );
         }
 
-        assert!(snapshot_file_url(state, "s", "cc").await.is_err());
+        assert!(snapshot_file_url(state, "s", "cc", None).await.is_err());
         assert!(backup_url(state, "card").await.is_err());
         assert!(emulation_save_url(state, "named").await.is_err());
     }
