@@ -1,27 +1,25 @@
 /**
  * Boot and wiring.
  *
- * Routes map to view modules; a view exports `title`, optional `subtitle`,
- * and `render(ctx)` returning a node. Adding a screen means adding a file and
- * one line here — nothing else in the panel needs to know about it.
+ * Routes map to view modules. What a view is and when its `load` runs is in
+ * shared/js/stage.js. Adding a screen means adding a file, a route here and an
+ * entry in the sidebar (components/shell.js).
  */
 
 import { api, events } from "/assets/shared/js/api.js";
-import { register, current, start, navigate } from "/assets/shared/js/router.js";
+import { register, start } from "/assets/shared/js/router.js";
+import { createStage } from "/assets/shared/js/stage.js";
 import { createShell } from "/assets/admin/js/components/shell.js";
 import { openPalette } from "/assets/admin/js/components/palette.js";
 import { overview as loadOverview, invalidate } from "/assets/admin/js/store.js";
-import { toast, skeleton } from "/assets/shared/js/components/ui.js";
-import { h } from "/assets/shared/js/dom.js";
-import { hideTip } from "/assets/shared/js/components/charts.js";
 
-import login from "/assets/admin/js/views/login.js";
+import { login, disabled } from "/assets/admin/js/views/login.js";
 import overview from "/assets/admin/js/views/overview.js";
-import eventsView from "/assets/admin/js/views/events.js";
+import history from "/assets/admin/js/views/events.js";
 import users from "/assets/admin/js/views/users.js";
 import user from "/assets/admin/js/views/user.js";
 import saves from "/assets/admin/js/views/saves.js";
-import games from "/assets/admin/js/views/games.js";
+import games, { game } from "/assets/admin/js/views/games.js";
 import reports from "/assets/admin/js/views/reports.js";
 import storage from "/assets/admin/js/views/storage.js";
 import maintenance from "/assets/admin/js/views/maintenance.js";
@@ -30,12 +28,12 @@ import webhooks from "/assets/admin/js/views/webhooks.js";
 import settings from "/assets/admin/js/views/settings.js";
 
 register("/", overview);
-register("/events", eventsView);
+register("/events", history);
 register("/users", users);
 register("/users/:id", user);
 register("/saves", saves);
 register("/games", games);
-register("/games/:shop/:objectId", games.detail);
+register("/games/:shop/:objectId", game);
 register("/reports", reports);
 register("/storage", storage);
 register("/maintenance", maintenance);
@@ -45,120 +43,78 @@ register("/settings", settings);
 
 const app = document.getElementById("app");
 let shell = null;
-let renderToken = 0;
-/* The boot probe is *expected* to 401 on a fresh browser; only a session that
-   dies mid-use is worth interrupting the operator about. */
-let signedIn = false;
+let stage = null;
 
 async function boot() {
   try {
     await api.get("/admin/api/session");
     showApp();
   } catch (error) {
-    if (error.status === 403) {
-      /* The panel is switched off entirely — say so instead of looping on a
-         login form that can never succeed. */
-      app.replaceChildren(
-        h("div", { class: "login-page" }, h("div", { class: "login-card" },
-          h("h1", { text: "Admin panel disabled" }),
-          h("p", { class: "muted small", text: error.message }))),
-      );
-      return;
-    }
-    showLogin();
+    if (error.status === 403) app.replaceChildren(disabled(error.message));
+    else showLogin(error.status === 401 ? "" : error.message);
   } finally {
     app.removeAttribute("aria-busy");
   }
 }
 
-function showLogin() {
-  signedIn = false;
-  app.replaceChildren(login.render({ onSuccess: showApp }));
+function showLogin(message) {
+  stage?.clear();
+  shell = null;
+  stage = null;
+  document.title = "Hydra Server admin";
+  app.replaceChildren(login({ onSuccess: showApp, message }));
+  app.querySelector("input")?.focus();
 }
 
 function showApp() {
-  signedIn = true;
-  shell = createShell({ onSearch: openPalette });
-  app.replaceChildren(shell.root);
-  start(renderRoute);
-  refreshChrome();
-}
-
-async function refreshChrome() {
-  try {
-    shell?.setOverview(await loadOverview());
-  } catch (_) {
-    /* The chrome is decoration; a failed poll must not blank the screen. */
-  }
-}
-
-async function renderRoute() {
-  const route = current();
-  hideTip();
-
-  if (!route.view) {
-    navigate("/", { replace: true });
-    return;
-  }
-
-  const token = ++renderToken;
-  shell.setActive(route.path);
-  shell.setHeader({
-    title: typeof route.view.title === "function" ? route.view.title(route) : route.view.title,
-    subtitle: typeof route.view.subtitle === "function" ? route.view.subtitle(route) : route.view.subtitle,
+  shell = createShell({
+    onSearch: openPalette,
+    onReload: () => {
+      invalidate();
+      refreshChrome();
+      return stage.refresh();
+    },
+    onSignOut: async () => {
+      await api.post("/admin/api/logout");
+      showLogin();
+    },
   });
-  shell.content.replaceChildren(h("section", { class: "card" }, skeleton(5)));
-
-  const ctx = {
-    ...route,
-    setHeader: (header) => {
-      if (token === renderToken) shell.setHeader(header);
-    },
-    /** Re-runs the whole screen — for actions whose result is the new state. */
-    refresh: () => {
-      invalidate();
-      renderRoute();
-      refreshChrome();
-    },
-    /** Updates the sidebar only, for actions that print their own result and
-     *  would lose it to a re-render. */
-    refreshChrome: () => {
+  stage = createStage({
+    host: shell.content,
+    frame: shell.root,
+    setHeader: shell.setHeader,
+    onRoute: (route) => shell.setActive(route.path),
+    onChange: () => {
       invalidate();
       refreshChrome();
     },
-  };
+  });
+  app.replaceChildren(shell.root);
+  refreshChrome();
+  start(stage);
+}
 
+let asked = 0;
+async function refreshChrome() {
+  const mine = (asked += 1);
   try {
-    const node = await route.view.render(ctx);
-    /* A slow view whose route has since changed must not paint over the
-       screen that replaced it. */
-    if (token !== renderToken) return;
-    shell.content.replaceChildren(node);
-  } catch (error) {
-    if (token !== renderToken || error.status === 401) return;
-    shell.content.replaceChildren(
-      h("section", { class: "card" },
-        h("div", { class: "empty" },
-          h("div", { class: "title", text: "Couldn't load this screen" }),
-          h("div", { class: "small muted", text: error.message }),
-          h("button", { class: "btn", text: "Try again", onclick: () => renderRoute() }))),
-    );
+    const data = await loadOverview();
+    /* An older answer can come in last. */
+    if (mine === asked) shell?.setOverview(data);
+  } catch (_) {
+    /* The counts are a courtesy; failing to get them must not get in the way
+       of the screen beside them. */
   }
 }
 
+/* The boot probe is expected to 401 on a fresh browser; only a session that
+   ends in the middle of something needs explaining. */
 events.addEventListener("unauthorized", () => {
-  if (!signedIn) return;
-  toast("Session expired — sign in again", "critical");
-  showLogin();
-});
-
-addEventListener("hydra:refresh", () => {
-  invalidate();
-  renderRoute();
-  refreshChrome();
+  if (shell) showLogin("Your session ended. Sign in again to carry on.");
 });
 
 addEventListener("keydown", (event) => {
+  if (!shell || event.altKey || event.shiftKey) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     openPalette();

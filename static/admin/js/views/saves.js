@@ -1,370 +1,314 @@
 /**
- * Every stored save, across users and across all three storage generations.
+ * Every stored save, of every user and all three kinds.
  *
- * The table is exported so the user and game screens can show the same rows,
- * with the same actions, scoped to one owner — an operator learns it once.
+ * `savesTable` is exported so the user and game screens show the same rows
+ * with the same actions, narrowed to one owner or one game.
  */
 
-import { h, icon } from "/assets/shared/js/dom.js";
+import { h } from "/assets/shared/js/dom.js";
 import * as fmt from "/assets/shared/js/format.js";
-import { api, download } from "/assets/shared/js/api.js";
-import { setQuery } from "/assets/shared/js/router.js";
+import { api, download, getPage } from "/assets/shared/js/api.js";
 import {
-  card,
-  userCell,
-  gameCell,
-  pill,
-  kindPill,
-  stateLabel,
-  emptyState,
+  act,
+  ago,
+  agoAndDay,
   confirm,
-  toast,
+  empty,
+  facts,
+  gameCell,
+  iconButton,
   openDrawer,
+  saveKind,
+  segmented,
+  trouble,
+  twoLines,
+  userCell,
 } from "/assets/shared/js/components/ui.js";
-import { dataTable, toolbar, segmented } from "/assets/shared/js/components/table.js";
+import { createTable, fold, searchBox, simpleTable, toolbar } from "/assets/shared/js/components/table.js";
+
+const SORT = "updated";
+const KINDS = [
+  ["cloud", "cloud save"],
+  ["legacy", "backup"],
+  ["emulation", "emulation save"],
+];
 
 export default {
   title: "Saves",
-  subtitle: "Cloud saves, legacy backups and emulation memory cards",
 
-  async render(ctx) {
-    const { query } = ctx;
-    const data = await api.get("/admin/api/saves", {
+  create(ctx) {
+    const search = searchBox({
+      value: ctx.query.q,
+      placeholder: "Search game, user, device or label",
+      onSearch: (q) => ctx.setQuery({ q, page: null }),
+    });
+    const type = segmented({
+      label: "Kind",
+      value: ctx.query.type,
+      options: [
+        { label: "All", value: "" },
+        { label: "Cloud saves", value: "cloud" },
+        { label: "Backups", value: "legacy" },
+        { label: "Emulation", value: "emulation" },
+      ],
+      onChange: (value) => ctx.setQuery({ type: value, page: null }),
+    });
+    const state = segmented({
+      label: "State",
+      value: ctx.query.state,
+      options: [
+        { label: "Any state", value: "" },
+        { label: "Unfinished", value: "pending", title: "Uploads that never completed" },
+        { label: "Older versions", value: "superseded", title: "Replaced by a newer save and kept" },
+      ],
+      onChange: (value) => ctx.setQuery({ state: value, page: null }),
+    });
+    const summary = h("p", { class: "about" });
+    const table = savesTable(ctx);
+
+    return {
+      node: h("div", {}, toolbar(search.node, type.node, state.node), summary, table.node),
+
+      async load({ query, signal }) {
+        search.set(query.q);
+        type.set(query.type);
+        state.set(query.state);
+        const page = await loadSaves(query, {}, signal);
+        summary.textContent = page.total ? describeAll(page, query) : "";
+        table.update(page, query);
+      },
+    };
+  },
+};
+
+/** "16.7 GB in 238 cloud saves (12.0 GB) and 162 backups (4.70 GB), older
+ *  versions and unfinished uploads included" */
+function describeAll(page, query) {
+  const found = page.byKind.filter((entry) => entry.items);
+  const kinds = KINDS.map(([kind, name]) => {
+    const entry = found.find((candidate) => candidate.kind === kind);
+    if (!entry) return null;
+    return found.length > 1 ? `${fmt.plural(entry.items, name)} (${fmt.bytes(entry.bytes)})` : fmt.plural(entry.items, name);
+  }).filter(Boolean);
+  const extra = query.state ? "" : ", older versions and unfinished uploads included";
+  return `${fmt.bytes(page.matchedBytes)} in ${fmt.list(kinds)}${extra}`;
+}
+
+/** The page the address asks for. `scope` narrows it: `{ userId }`. */
+export function loadSaves(query, scope = {}, signal) {
+  return getPage(
+    "/admin/api/saves",
+    {
       type: query.type,
       state: query.state,
       userId: query.userId,
       q: query.q,
-      sort: query.sort ?? "updated",
+      sort: query.sort ?? SORT,
       dir: query.dir ?? "desc",
       page: query.page,
       perPage: 25,
-    });
-
-    ctx.setHeader({
-      title: "Saves",
-      subtitle: `${fmt.plural(data.total, "item")} · ${fmt.bytes(data.matchedBytes)} matched`,
-    });
-
-    return card({
-      body: h(
-        "div",
-        {},
-        toolbar({
-          search: query.q,
-          placeholder: "Search game, user, host or label…",
-          onSearch: (value) => setQuery({ q: value, page: null }),
-          children: [
-            segmented({
-              value: query.type ?? "",
-              onChange: (type) => setQuery({ type, page: null }),
-              options: [
-                { label: "All", value: "" },
-                { label: "Cloud v2", value: "cloud" },
-                { label: "Legacy", value: "legacy" },
-                { label: "Emulation", value: "emulation" },
-              ],
-            }),
-            segmented({
-              value: query.state ?? "",
-              onChange: (state) => setQuery({ state, page: null }),
-              options: [
-                { label: "Any state", value: "" },
-                { label: "Incomplete", value: "pending" },
-                { label: "Older versions", value: "superseded" },
-              ],
-            }),
-          ],
-        }),
-        summary(data),
-        savesTable({ data, ctx, showUser: true }),
-      ),
-    });
-  },
-};
-
-function summary(data) {
-  if (!data.byKind.length) return null;
-
-  return h(
-    "div",
-    { class: "card-body tight row wrap", style: { gap: "18px", borderBottom: "1px solid var(--border)" } },
-    ...data.byKind.map((entry) =>
-      h(
-        "div",
-        { class: "row", style: { gap: "8px" } },
-        kindPill(entry.kind),
-        h("span", { class: "small text-2 num", text: `${fmt.number(entry.items)} · ${fmt.bytes(entry.bytes)}` }),
-      ),
-    ),
+      ...scope,
+    },
+    { signal },
   );
 }
 
 /**
- * The shared rows. `showUser` is off on a user's own screen, where every row
- * would otherwise repeat the same name.
+ * The rows and what can be done to them. Leave out the column that would say
+ * the same on every row: `showUser` on a user's screen, `showGame` on a game's.
  */
-export function savesTable({ data, ctx, showUser = true }) {
-  const columns = [
-    { key: "kind", label: "Kind", render: (row) => kindPill(row.kind) },
-    { key: "game", label: "Game", sortable: true, render: (row) => gameCell(row.game) },
-    showUser ? { key: "user", label: "User", sortable: true, render: (row) => userCell(row.user) } : null,
-    {
-      key: "size",
-      label: "Size",
-      sortable: true,
-      align: "right",
-      render: (row) =>
-        h(
-          "div",
-          { class: "stack", style: { justifyItems: "end" } },
-          h("span", { class: "num", text: fmt.bytes(row.sizeBytes) }),
-          row.fileCount ? h("span", { class: "muted small", text: fmt.plural(row.fileCount, "file") }) : null,
-        ),
-    },
-    {
-      key: "state",
-      label: "State",
-      render: (row) =>
-        h(
-          "div",
-          { class: "row", style: { gap: "6px" } },
-          stateLabel(row.state),
-          row.version ? pill(`v${row.version}`) : null,
-          row.isFrozen ? pill("frozen", "accent") : null,
-          row.shareCount ? pill(`${row.shareCount}× shared`) : null,
-        ),
-    },
-    {
-      key: "host",
-      label: "Host",
-      render: (row) =>
-        h(
-          "div",
-          { class: "stack" },
-          h("span", { class: "truncate", text: row.hostname || "—" }),
-          h("span", { class: "muted small", text: row.detail || row.platform || "" }),
-        ),
-    },
-    {
-      key: "updated",
-      label: "Updated",
-      sortable: true,
-      render: (row) =>
-        h("span", { class: "muted", title: fmt.dateTime(row.at), text: fmt.relative(row.at) }),
-    },
-    { key: "actions", label: "", class: "actions", render: (row) => rowActions(row, ctx) },
-  ].filter(Boolean);
-
-  return dataTable({
-    columns,
-    rows: data.rows,
-    sort: ctx.query.sort ?? "updated",
-    dir: ctx.query.dir ?? "desc",
-    onSort: (sort, dir) => setQuery({ sort, dir, page: null }),
-    page: data,
-    onPage: (page) => setQuery({ page }),
-    expand: (row) => (row.kind === "cloud" ? manifest(row) : null),
-    empty: emptyState("No saves here", "Nothing matches these filters.", "saves"),
-  });
-}
-
-function rowActions(row, ctx) {
-  const buttons = [];
-
-  if (row.kind === "cloud") {
-    buttons.push(
-      h("button", {
-        class: "btn small",
-        text: "Details",
-        onclick: () => snapshotDrawer(row.id),
-      }),
-    );
-  } else {
-    const path =
-      row.kind === "legacy"
-        ? `/admin/api/artifacts/${encodeURIComponent(row.id)}/download`
-        : `/admin/api/emulation-saves/${encodeURIComponent(row.id)}/download`;
-    buttons.push(
-      h(
-        "button",
-        {
-          class: "btn small",
-          "aria-label": "Download",
-          title: "Download",
-          disabled: row.state === "pending",
-          onclick: () => download(path),
-        },
-        icon("download", 14),
-      ),
-    );
-  }
-
-  if (row.kind === "legacy") {
-    buttons.push(
-      h(
-        "button",
-        {
-          class: "btn small",
-          "aria-pressed": String(row.isFrozen),
-          title: row.isFrozen ? "Unfreeze (let the launcher rotate it)" : "Freeze (exempt from the per-game limit)",
-          onclick: async () => {
-            await api.post(`/admin/api/artifacts/${encodeURIComponent(row.id)}/freeze`, {
-              frozen: !row.isFrozen,
-            });
-            toast(row.isFrozen ? "Backup unfrozen" : "Backup frozen", "good");
-            ctx.refresh();
-          },
-        },
-        icon("freeze", 14),
-      ),
-    );
-  }
-
-  buttons.push(
-    h(
-      "button",
+export function savesTable(ctx, { showUser = true, showGame = true } = {}) {
+  const table = createTable({
+    label: "Saves",
+    onSort: (sort, dir) => ctx.setQuery({ sort, dir, page: null }),
+    onPage: (page) => ctx.setQuery({ page }),
+    expand: { inline: true, label: "Files", can: (row) => row.kind === "cloud", load: fileList },
+    empty: () =>
+      ["q", "type", "state"].some((key) => ctx.query[key])
+        ? empty("No saves match", "Try a shorter search or fewer filters.")
+        : empty("No saves yet", "They show up here once a launcher uploads one."),
+    columns: [
       {
-        class: "btn small danger",
-        "aria-label": "Delete",
-        title: "Delete",
-        onclick: () => remove(row, ctx),
+        key: "game",
+        label: showGame ? "Game" : "Save",
+        sortable: showGame,
+        min: 208,
+        tight: 116,
+        render: (row) => {
+          /* The device goes first, so with a name there is one before it. */
+          const name = fmt.userName(row.user);
+          const from = row.hostname || row.detail;
+          const more = h(
+            "span",
+            { class: "cut" },
+            from ? fold("device", from) : null,
+            showUser ? fold("user", from ? `, ${name}` : name) : null,
+          );
+          return showGame
+            ? gameCell(row.game, { sub: describe(row), more, fallback: row.kind === "emulation" ? "memory-stick" : undefined })
+            : twoLines(describe(row), null, { more });
+        },
       },
-      icon("trash", 14),
-    ),
-  );
+      showUser ? { key: "user", label: "User", sortable: true, width: 176, drop: 2, render: (row) => userCell(row.user) } : null,
+      {
+        key: "size",
+        label: "Size",
+        sortable: true,
+        num: true,
+        width: showUser ? 124 : 112,
+        tight: 108,
+        render: (row) => twoLines(fmt.bytes(row.sizeBytes), fold("updated", ago(row.at), row.fileCount ? fmt.plural(row.fileCount, "file") : null)),
+      },
+      {
+        key: "device",
+        label: "Device",
+        width: 148,
+        drop: 3,
+        render: (row) =>
+          row.hostname || row.detail || row.platform
+            ? twoLines(row.hostname || "Unnamed", row.detail || fmt.platform(row.platform), { title: row.hostname })
+            : h("span", { class: "faint", text: "Unknown" }),
+      },
+      { key: "updated", label: "Updated", sortable: true, width: showUser ? 124 : 120, drop: 1, render: (row) => agoAndDay(row.at) },
+      { key: "actions", label: "", className: "actions", width: 96, render: (row, { toggle }) => actions(row, ctx, toggle) },
+    ].filter(Boolean),
+  });
 
-  return buttons;
+  return {
+    node: table.node,
+    update: (page, query) => table.update({ rows: page.rows, sort: query.sort ?? SORT, dir: query.dir ?? "desc", page }),
+  };
 }
 
-const DELETE_PATHS = {
-  cloud: (id) => `/admin/api/cloud-saves/${encodeURIComponent(id)}`,
-  legacy: (id) => `/admin/api/artifacts/${encodeURIComponent(id)}`,
-  emulation: (id) => `/admin/api/emulation-saves/${encodeURIComponent(id)}`,
-};
+/** What it is. An upload that never finished says so in colour. */
+function describe(row) {
+  if (row.state !== "pending") return saveKind(row);
+  return h("span", {}, `${saveKind(row)}, `, h("span", { class: "warn", text: "unfinished" }));
+}
 
-async function remove(row, ctx) {
-  const name = fmt.gameName(row.game);
-  const retained = row.state === "superseded";
-  const ok = await confirm({
-    title: retained ? "Delete this older version?" : "Delete this save?",
+const PATHS = { cloud: "cloud-saves", legacy: "artifacts", emulation: "emulation-saves" };
+const pathOf = (row) => `/admin/api/${PATHS[row.kind]}/${encodeURIComponent(row.id)}`;
+
+function actions(row, ctx, toggle) {
+  return [
+    toggle("list"),
+    row.kind === "cloud"
+      ? iconButton("info", "Details", { small: true, onclick: (event) => act(event.currentTarget, () => showSnapshot(row.id, ctx)) })
+      : null,
+    row.kind !== "cloud" && row.state !== "pending"
+      ? iconButton("download", "Download", { small: true, onclick: () => download(`${pathOf(row)}/download`) })
+      : null,
+    row.kind === "legacy"
+      ? iconButton("snowflake", row.isFrozen ? "Unfreeze: no longer one to keep" : "Freeze: mark it as one to keep", {
+          small: true,
+          pressed: Boolean(row.isFrozen),
+          onclick: async (event) => {
+            const frozen = !row.isFrozen;
+            const { ok } = await act(event.currentTarget, () => api.post(`${pathOf(row)}/freeze`, { frozen }), {
+              done: frozen ? "Backup frozen" : "Backup unfrozen",
+            });
+            if (ok) ctx.refresh();
+          },
+        })
+      : null,
+    iconButton("trash-2", "Delete", { small: true, danger: true, onclick: (event) => remove(row, ctx, event.currentTarget) }),
+  ];
+}
+
+async function remove(row, ctx, control) {
+  const name = fmt.saveName(row);
+  const older = row.state === "superseded";
+  const size = fmt.bytes(row.sizeBytes);
+
+  const sure = await confirm({
+    title: older ? "Delete this older version?" : "Delete this save?",
     body:
       row.kind === "cloud"
-        ? retained
-          ? `An older version of ${name} that no launcher syncs is deleted, along with any file only it was keeping. The save in use is untouched, and the owner loses the option to go back to this one.`
-          : `The current cloud save for ${name} is deleted along with any file only it was keeping. The launcher re-uploads on the next sync.`
-        : retained
-          ? `An older version of ${name} — ${fmt.bytes(row.sizeBytes)} — is deleted from this server. The save in use is untouched.`
-          : `${fmt.bytes(row.sizeBytes)} for ${name} is deleted from this server. This cannot be undone.`,
+        ? older
+          ? `This is an older version of ${name} that no launcher syncs. The save in use stays, but its owner can no longer go back to this one.`
+          : `This is the current cloud save for ${name}. The launcher uploads it again on the next sync, if the player still has it.`
+        : older
+          ? `This is an older version of ${name}, ${size}. The save in use stays.`
+          : `${size} for ${name} will be gone from this server. This can’t be undone.`,
     confirmLabel: "Delete",
     danger: true,
   });
-  if (!ok) return;
+  if (!sure) return;
 
-  const result = await api.del(DELETE_PATHS[row.kind](row.id));
-  toast(`Deleted — ${fmt.bytes(result?.freedBytes ?? row.sizeBytes)} freed`, "good");
-  ctx.refresh();
+  const { ok } = await act(control, () => api.del(pathOf(row)), {
+    done: (result) => `Deleted, ${fmt.bytes(result?.freedBytes ?? row.sizeBytes)} freed`,
+  });
+  if (ok) ctx.refresh();
 }
 
-/** Inline manifest for a snapshot row. */
-async function manifest(row) {
-  const files = await api.get(`/admin/api/cloud-saves/${encodeURIComponent(row.id)}/files`);
-  if (!files.length) return emptyState("Empty manifest", null, "file");
+/** The files of a cloud save, under its row. */
+async function fileList(row) {
+  const files = await api.get(`${pathOf(row)}/files`);
+  if (!files.length) return h("p", { class: "small faint", text: "This save has no files." });
 
-  return h(
-    "table",
-    { class: "sub" },
-    h(
-      "thead",
-      {},
-      h(
-        "tr",
-        {},
-        h("th", { text: "Path" }),
-        h("th", { class: "num", text: "Size" }),
-        h("th", { text: "Modified" }),
-        h("th", { text: "Hash" }),
-        h("th", {}),
-      ),
-    ),
-    h(
-      "tbody",
-      {},
-      ...files.map((file) =>
-        h(
-          "tr",
-          {},
-          h("td", { class: "truncate", title: `${file.rawPath}/${file.relativePath}` },
-            h("span", { text: `${file.rawPath}/${file.relativePath}` })),
-          h(
-            "td",
-            { class: "num" },
-            fmt.bytes(file.sizeBytes),
-            file.stored ? null : h("span", { style: { marginLeft: "6px" } }, pill("no bytes", "critical")),
-          ),
-          h("td", { class: "muted", text: fmt.dateTime(file.lastModifiedAt) }),
-          h("td", { class: "mono muted", title: file.hash, text: fmt.shortHash(file.hash) }),
-          h(
-            "td",
-            { class: "actions" },
-            file.stored
-              ? h(
-                  "button",
-                  {
-                    class: "btn small",
-                    title: "Download this file",
-                    onclick: () =>
-                      download(
-                        `/admin/api/cloud-saves/${encodeURIComponent(row.id)}/files/${file.hash}/download`,
-                      ),
-                  },
-                  icon("download", 13),
-                )
-              : null,
-          ),
-        ),
-      ),
-    ),
-  );
+  return simpleTable({
+    label: `Files of ${fmt.gameName(row.game)}`,
+    rows: files,
+    compact: true,
+    columns: [
+      {
+        key: "path",
+        label: "File",
+        min: 240,
+        render: (file) => {
+          const path = `${file.rawPath}/${file.relativePath}`;
+          return h("span", { class: "cut", style: { display: "block" }, title: path, text: path });
+        },
+      },
+      {
+        key: "size",
+        label: "Size",
+        num: true,
+        width: 156,
+        render: (file) =>
+          file.stored ? fmt.bytes(file.sizeBytes) : trouble("Missing", "bad", { title: "The server has no data for this file, so it can’t be restored" }),
+      },
+      { key: "modified", label: "Modified", width: 176, drop: 1, render: (file) => h("span", { class: "dim", text: fmt.dateTime(file.lastModifiedAt) }) },
+      { key: "hash", label: "Hash", width: 120, drop: 2, render: (file) => h("span", { class: "mono faint", title: file.hash, text: fmt.shortHash(file.hash) }) },
+      {
+        key: "actions",
+        label: "",
+        className: "actions",
+        width: 40,
+        render: (file) =>
+          file.stored
+            ? iconButton("download", "Download this file", { small: true, onclick: () => download(`${pathOf(row)}/files/${file.hash}/download`) })
+            : null,
+      },
+    ],
+  });
 }
 
-/** Full snapshot metadata — the fields the launcher round-trips. */
-async function snapshotDrawer(id) {
-  const snapshot = await api.get(`/admin/api/cloud-saves/${encodeURIComponent(id)}`);
+/** Everything the launcher recorded with a cloud save. */
+async function showSnapshot(id, ctx) {
+  const save = await api.get(`/admin/api/cloud-saves/${encodeURIComponent(id)}`);
+  const paths = save.customPathRawPaths ?? [];
+  const states = { committed: "In use", pending: "Unfinished upload", superseded: "Older version" };
 
   openDrawer({
-    title: fmt.gameName(snapshot.game),
-    subtitle: `${fmt.gameSub(snapshot.game)} · v${snapshot.version}`,
+    title: fmt.gameName(save.game),
+    subtitle: `Cloud save v${save.version}`,
     body: h(
       "div",
-      { class: "grid" },
-      h(
-        "div",
-        { class: "row wrap" },
-        stateLabel(snapshot.status),
-        pill(`v${snapshot.version}`),
-        pill(fmt.plural(snapshot.fileCount, "file")),
-        pill(fmt.bytes(snapshot.sizeBytes)),
-      ),
-      h(
-        "dl",
-        { class: "kv" },
-        h("dt", { text: "Owner" }),
-        h("dd", {}, userCell(snapshot.user)),
-        h("dt", { text: "Uploaded from" }),
-        h("dd", { text: `${snapshot.hostname || "unknown host"}${snapshot.platform ? ` · ${snapshot.platform}` : ""}` }),
-        h("dt", { text: "Created" }),
-        h("dd", { text: fmt.dateTime(snapshot.createdAt) }),
-        h("dt", { text: "Updated" }),
-        h("dd", { text: fmt.dateTime(snapshot.updatedAt) }),
-        h("dt", { text: "Aggregate hash" }),
-        h("dd", { class: "mono", text: snapshot.aggregateHash }),
-        h("dt", { text: "Custom paths" }),
-        h("dd", {
-          text: snapshot.customPathRawPaths.length ? snapshot.customPathRawPaths.join(", ") : "none",
-        }),
-        h("dt", { text: "Variants" }),
-        h("dd", { class: "mono small", text: JSON.stringify(snapshot.variants) }),
-      ),
+      { class: "stack tight" },
+      /* On their own screen it would lead to where one already is. */
+      userCell(save.user, { link: ctx.params.id !== save.user?.id }),
+      facts([
+        ["State", states[save.status] ?? fmt.label(save.status)],
+        ["Size", `${fmt.bytes(save.sizeBytes)} in ${fmt.plural(save.fileCount, "file")}`],
+        ["Uploaded from", [save.hostname || "Unknown device", fmt.platform(save.platform)].filter(Boolean).join(", ")],
+        ["Created", fmt.dateTime(save.createdAt)],
+        ["Updated", fmt.dateTime(save.updatedAt)],
+        ["Game", h("span", { class: "mono", text: fmt.gameSub(save.game) })],
+        ["Custom paths", paths.length ? paths.map((path) => h("div", { class: "mono", text: path })) : "None"],
+        ["Hash", h("span", { class: "mono", text: save.aggregateHash })],
+      ]),
+      h("div", {}, h("h3", { style: { marginBottom: "8px" }, text: "Variants" }), h("pre", { class: "code mono", text: JSON.stringify(save.variants, null, 2) })),
     ),
   });
 }

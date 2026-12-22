@@ -1,219 +1,279 @@
-/** Achievements, custom images, souvenirs, shares and download sources. */
+/** What syncs besides saves: souvenirs, achievements, custom images, shared
+ *  backups and download sources. */
 
-import { h, icon } from "/assets/shared/js/dom.js";
+import { fill, h } from "/assets/shared/js/dom.js";
 import * as fmt from "/assets/shared/js/format.js";
 import { api } from "/assets/shared/js/api.js";
-import {
-  card,
-  gameCell,
-  meter,
-  pill,
-  emptyState,
-  confirm,
-  toast,
-} from "/assets/shared/js/components/ui.js";
+import { act, ago, agoAndDay, button, confirm, empty, gameCell, iconButton, meter, section, shot, twoLines } from "/assets/shared/js/components/ui.js";
+import { createTable } from "/assets/shared/js/components/table.js";
+
+/* The launcher takes a souvenir for every achievement, so there can be
+   hundreds. The rest is one click away. */
+const SOUVENIRS = 12;
+const IMAGES = 6;
+const ACHIEVEMENTS = 25;
+
 
 export default {
-  async render() {
-    const library = await api.get("/portal/api/library");
+  title: "Library",
 
-    return h(
-      "div",
-      { class: "grid" },
-      card({
-        title: "Achievements",
-        subtitle: fmt.plural(library.achievements.length, "game"),
-        body: library.achievements.length
-          ? table(
-              ["Game", "Unlocked", "Synced"],
-              library.achievements.map((entry) => [
-                gameCell(entry.game, { link: false }),
-                h(
-                  "div",
-                  { class: "row", style: { gap: "8px" } },
-                  h("span", { class: "num", text: `${entry.unlocked} / ${entry.total}` }),
-                  meter(entry.total ? entry.unlocked / entry.total : 0),
-                ),
-                h("span", { class: "muted", text: fmt.relative(entry.updatedAt) }),
-              ]),
-            )
-          : emptyState("Nothing synced yet", "Achievements sync while you play.", "trophy"),
-      }),
-      card({
-        title: "Custom images",
-        body: library.artwork.length
-          ? h(
-              "div",
-              { class: "card-body row wrap", style: { gap: "12px" } },
-              ...library.artwork.map((art) =>
-                h(
-                  "div",
-                  { class: "stack", style: { width: "150px" } },
-                  h("img", {
-                    src: art.url,
-                    alt: "",
-                    loading: "lazy",
-                    style: {
-                      width: "150px",
-                      height: "70px",
-                      objectFit: "cover",
-                      borderRadius: "6px",
-                      background: "var(--surface-3)",
-                    },
-                  }),
-                  h("span", { class: "small truncate", text: fmt.gameName(art.game) }),
-                  h("span", { class: "muted small", text: art.kind }),
-                ),
-              ),
-            )
-          : emptyState("No custom images", "Pick art in the launcher and it syncs here.", "image"),
-      }),
-      card({
-        title: "Souvenirs",
-        subtitle: fmt.plural(library.souvenirs.length, "screenshot"),
-        body: library.souvenirs.length
-          ? h(
-              "div",
-              { class: "card-body row wrap", style: { gap: "12px" } },
-              ...library.souvenirs.map(souvenirTile),
-            )
-          : emptyState(
-              "No souvenirs yet",
-              "The launcher takes one when an achievement pops.",
-              "trophy",
-            ),
-      }),
-      card({
-        title: "Shared backups",
-        body:
-          library.sharedWithMe.length || library.sharedOut.length
-            ? h(
-                "div",
-                {},
-                library.sharedWithMe.length
-                  ? h(
-                      "div",
-                      {},
-                      h("div", { class: "card-body tight" }, h("strong", { text: "Shared with you" })),
-                      table(
-                        ["Game", "From", "Size", "When"],
-                        library.sharedWithMe.map((entry) => [
-                          gameCell(entry.game, { link: false }),
-                          h("span", { text: entry.otherName ?? "another player" }),
-                          h("span", { class: "num", text: fmt.bytes(entry.sizeBytes) }),
-                          h("span", { class: "muted", text: fmt.relative(entry.createdAt) }),
-                        ]),
-                      ),
-                    )
-                  : null,
-                library.sharedOut.length
-                  ? h(
-                      "div",
-                      {},
-                      h("div", { class: "card-body tight" }, h("strong", { text: "You shared" })),
-                      table(
-                        ["Game", "With", "Size", "When"],
-                        library.sharedOut.map((entry) => [
-                          gameCell(entry.game, { link: false }),
-                          h("span", { text: entry.otherName ?? "another player" }),
-                          h("span", { class: "num", text: fmt.bytes(entry.sizeBytes) }),
-                          h("span", { class: "muted", text: fmt.relative(entry.createdAt) }),
-                        ]),
-                      ),
-                    )
-                  : null,
-              )
-            : emptyState("Nothing shared", "Backups you share in the launcher show up here.", "share"),
-      }),
-      card({
-        title: "Download sources",
-        subtitle: "synced across your devices",
-        body: library.downloadSources.length
-          ? table(
-              ["Name", "URL", "Added"],
-              library.downloadSources.map((entry) => [
-                h("span", { text: entry.name || "—" }),
-                h("span", { class: "mono truncate", title: entry.url, text: entry.url }),
-                h("span", { class: "muted", text: fmt.relative(entry.createdAt) }),
-              ]),
-            )
-          : emptyState("No sources synced", null, "folder"),
-      }),
-    );
+  create(ctx) {
+    const souvenirs = pictures({
+      first: SOUVENIRS,
+      noun: "souvenir",
+      key: (item) => item.id,
+      draw: (item) => souvenir(item, ctx),
+      nothing: () => empty("No souvenirs yet", "The launcher takes a screenshot when you unlock an achievement."),
+    });
+    const images = pictures({
+      first: IMAGES,
+      noun: "image",
+      key: (item) => `${fmt.gamePath(item.game)}/${item.kind}`,
+      draw: customImage,
+      nothing: () => h("p", { class: "hint", text: "Art you pick for a game in the launcher shows up here." }),
+    });
+    const achievements = achievementsTable();
+    const received = sharesTable("Shared with you", "From", "Backups other players share with you show up here.");
+    const given = sharesTable("Shared by you", "With", "Backups you share in the launcher show up here.");
+    const sources = sourcesTable();
+    const counts = { souvenirs: h("span"), achievements: h("span") };
+
+    return {
+      node: h(
+        "div",
+        { class: "stack" },
+        section({ title: "Souvenirs", note: counts.souvenirs }, souvenirs.node),
+        h(
+          "div",
+          { class: "cols" },
+          section({ title: "Achievements", note: counts.achievements }, achievements.node),
+          h(
+            "div",
+            { class: "stack" },
+            section({ title: "Custom images" }, images.node),
+            section({ title: "Shared with you" }, received.node),
+            section({ title: "Shared by you" }, given.node),
+            section({ title: "Download sources", note: "synced across your devices" }, sources.node),
+          ),
+        ),
+      ),
+
+      async load({ signal }) {
+        const library = await api.get("/portal/api/library", null, { signal });
+
+        counts.souvenirs.textContent = library.souvenirs.length ? fmt.plural(library.souvenirs.length, "screenshot") : "";
+        counts.achievements.textContent = library.achievements.length ? fmt.plural(library.achievements.length, "game") : "";
+        souvenirs.update(library.souvenirs);
+        images.update(library.artwork);
+        achievements.update(library.achievements);
+        received.update({ rows: library.sharedWithMe.map(numbered) });
+        given.update({ rows: library.sharedOut.map(numbered) });
+        sources.update({ rows: library.downloadSources });
+      },
+    };
   },
 };
 
-/**
- * One souvenir: the picture, what it was taken for, and a way to get rid of it.
- *
- * Deleting here is the same operation the launcher performs — the row and the
- * file both go, and the profile stops showing it.
- */
-function souvenirTile(souvenir) {
-  return h(
-    "div",
-    { class: "stack", style: { width: "180px", gap: "4px" } },
-    h("img", {
-      src: souvenir.url,
-      alt: "",
-      loading: "lazy",
-      style: {
-        width: "180px",
-        height: "101px",
-        objectFit: "cover",
-        borderRadius: "6px",
-        background: "var(--surface-3)",
-      },
-    }),
-    h("span", { class: "small truncate", text: fmt.gameName(souvenir.game) }),
-    h(
-      "span",
-      { class: "muted small truncate", title: souvenir.primaryAchievementName ?? "" },
-      souvenir.primaryAchievementName ?? "—",
-      souvenir.achievementCount > 1 ? ` +${souvenir.achievementCount - 1}` : "",
-    ),
-    h(
-      "div",
-      { class: "row", style: { gap: "6px", alignItems: "center" } },
-      souvenir.visibility === "PRIVATE" ? pill("hidden") : null,
-      h("span", { class: "muted small", text: fmt.bytes(souvenir.sizeBytes) }),
-      h(
-        "button",
-        {
-          class: "btn small danger",
-          title: "Delete",
-          "aria-label": "Delete souvenir",
-          onclick: async () => {
-            const ok = await confirm({
-              title: "Delete this souvenir?",
-              body: `The screenshot for ${fmt.gameName(souvenir.game)} is removed from this server and disappears from your profile. This cannot be undone.`,
-              confirmLabel: "Delete",
-              danger: true,
-            });
-            if (!ok) return;
+/* A share has no id of its own. */
+const numbered = (row, index) => ({ ...row, id: index });
 
-            const result = await api.del(
-              `/portal/api/souvenirs/${encodeURIComponent(souvenir.id)}`,
-            );
-            toast(`Deleted — ${fmt.bytes(result.freedBytes)} freed`, "good");
-            location.reload();
-          },
-        },
-        icon("trash", 14),
-      ),
-    ),
-  );
+/** A button for what a list leaves out. */
+function moreButton(onclick) {
+  const node = button("", { small: true, onclick });
+  node.style.marginTop = "20px";
+  return {
+    node,
+    update(hidden, label) {
+      node.hidden = !hidden;
+      node.querySelector(".label-text").textContent = label;
+    },
+  };
 }
 
-function table(headers, rows) {
-  return h(
-    "div",
-    { class: "table-wrap" },
-    h(
-      "table",
-      { class: "data" },
-      h("thead", {}, h("tr", {}, ...headers.map((label) => h("th", { text: label })))),
-      h("tbody", {}, ...rows.map((cells) => h("tr", {}, ...cells.map((cell) => h("td", {}, cell))))),
-    ),
-  );
+/**
+ * A gallery that keeps its pictures: only one that is new or changed is drawn,
+ * so deleting one doesn't blink the others. `first` is how many show before
+ * "Show all".
+ */
+function pictures({ first, noun, key, draw, nothing }) {
+  const grid = h("div", { class: "gallery" });
+  const none = h("div");
+  const more = moreButton(() => {
+    all = true;
+    show();
+    /* The button is gone; carry on from the first picture it brought. */
+    grid.children[first]?.querySelector("a, button")?.focus({ preventScroll: true });
+  });
+  let all = false;
+  let items = [];
+  let drawn = new Map();
+
+  function show() {
+    const focused = [...grid.children].findIndex((figure) => figure.contains(document.activeElement));
+    const previous = drawn;
+    drawn = new Map(
+      (all ? items : items.slice(0, first)).map((item) => {
+        const id = key(item);
+        const data = JSON.stringify(item);
+        const old = previous.get(id);
+        return [id, old?.data === data ? old : { data, node: draw(item) }];
+      }),
+    );
+    for (const [id, { node }] of previous) if (drawn.get(id)?.node !== node) node.remove();
+    [...drawn.values()].forEach(({ node }, index) => {
+      if (grid.children[index] !== node) grid.insertBefore(node, grid.children[index] ?? null);
+    });
+
+    if (focused >= 0 && !grid.contains(document.activeElement)) {
+      const next = grid.children[Math.min(focused, grid.children.length - 1)];
+      next?.querySelector("button, a")?.focus({ preventScroll: true });
+    }
+    more.update(items.length > drawn.size, `Show all ${fmt.plural(items.length, noun)}`);
+    grid.hidden = !items.length;
+    fill(none, items.length ? null : nothing());
+  }
+
+  return {
+    node: h("div", {}, grid, more.node, none),
+    update(next) {
+      items = next;
+      show();
+    },
+  };
+}
+
+/** A souvenir: the picture, what it was taken for, and a way to be rid of it. */
+function souvenir(item, ctx) {
+  const name = fmt.gameName(item.game);
+  const others = item.achievementCount - 1;
+  const reason = [item.primaryAchievementName, others > 0 ? `${fmt.number(others)} more` : null].filter(Boolean).join(" and ");
+  const about = [
+    item.visibility === "PRIVATE" ? "Only you see it" : null,
+    fmt.day(item.capturedAt),
+    fmt.bytes(item.sizeBytes),
+    item.likes ? fmt.plural(item.likes, "like") : null,
+  ];
+
+  return shot({
+    src: item.url,
+    href: item.url,
+    title: name,
+    sub: twoLines(h("span", { title: reason || null, text: reason || "Taken for an achievement" }), about.filter(Boolean).join(", ")),
+    action: iconButton("trash-2", `Delete the souvenir for ${name}`, {
+      small: true,
+      danger: true,
+      onclick: async (event) => {
+        const control = event.currentTarget;
+        const sure = await confirm({
+          title: "Delete this souvenir?",
+          body: `The screenshot for ${name} is removed from this server and disappears from your profile. This can’t be undone.`,
+          confirmLabel: "Delete",
+          danger: true,
+        });
+        if (!sure) return;
+        const { ok } = await act(control, () => api.del(`/portal/api/souvenirs/${encodeURIComponent(item.id)}`), {
+          done: ({ freedBytes }) => `Deleted, ${fmt.bytes(freedBytes)} freed`,
+        });
+        if (ok) ctx.refresh();
+      },
+    }),
+  });
+}
+
+function customImage(item) {
+  return shot({
+    src: item.url,
+    href: item.url,
+    title: fmt.gameName(item.game),
+    sub: fmt.imageKind(item.kind),
+  });
+}
+
+function achievementsTable() {
+  const table = createTable({
+    label: "Achievements",
+    key: (row) => fmt.gamePath(row.game),
+    empty: () => empty("Nothing synced yet", "Achievements sync while you play."),
+    columns: [
+      { key: "game", label: "Game", min: 160, render: (row) => gameCell(row.game, { link: false, sub: "" }) },
+      {
+        key: "unlocked",
+        label: "Unlocked",
+        width: 96,
+        render: (row) => h("span", { class: "nowrap", text: `${fmt.number(row.unlocked)} of ${fmt.number(row.total)}` }),
+      },
+      {
+        key: "progress",
+        label: "",
+        title: "Progress",
+        width: 196,
+        drop: 2,
+        render: (row) => {
+          const share = row.total ? row.unlocked / row.total : 0;
+          return meter(share, { label: `${fmt.percent(share)} unlocked` });
+        },
+      },
+      { key: "synced", label: "Synced", width: 136, drop: 1, render: (row) => agoAndDay(row.updatedAt) },
+    ],
+  });
+  const more = moreButton(() => {
+    all = true;
+    show();
+  });
+  let all = false;
+  let rows = [];
+
+  const show = () => {
+    const shown = all ? rows : rows.slice(0, ACHIEVEMENTS);
+    table.update({ rows: shown });
+    more.update(rows.length > shown.length, `Show all ${fmt.plural(rows.length, "game")}`);
+  };
+
+  return {
+    node: h("div", {}, table.node, more.node),
+    update(next) {
+      rows = next;
+      show();
+    },
+  };
+}
+
+/** `whom`: "From" for what came in, "With" for what went out. */
+function sharesTable(label, whom, nothing) {
+  return createTable({
+    label,
+    empty: () => h("p", { class: "hint", text: nothing }),
+    columns: [
+      {
+        key: "game",
+        label: "Game",
+        min: 180,
+        render: (row) => {
+          const about = [`${whom} ${row.otherName ?? "another player"}`, row.label].filter(Boolean).join(", ");
+          return gameCell(row.game, { link: false, sub: h("span", { title: about, text: about }) });
+        },
+      },
+      { key: "size", label: "Size", num: true, width: 96, render: (row) => twoLines(fmt.bytes(row.sizeBytes), ago(row.createdAt)) },
+    ],
+  });
+}
+
+function sourcesTable() {
+  return createTable({
+    label: "Download sources",
+    key: (row) => row.url,
+    empty: () => h("p", { class: "hint", text: "Sources you add in the launcher show up here." }),
+    columns: [
+      {
+        key: "name",
+        label: "Source",
+        min: 180,
+        render: (row) =>
+          row.name
+            ? twoLines(row.name, h("span", { class: "mono", text: row.url }), { title: row.url })
+            : h("span", { class: "mono cut", style: { display: "block" }, title: row.url, text: row.url }),
+      },
+      { key: "added", label: "Added", num: true, width: 104, render: (row) => h("span", { class: "small dim" }, ago(row.createdAt)) },
+    ],
+  });
 }

@@ -129,13 +129,18 @@ overridden for a single account on that user's page in the panel — see
 ### Admin panel
 
 Open `https://your-server/admin` and sign in with `HYDRA_ADMIN_PASSWORD`. The
-panel is a full operations console for the server, in eleven screens.
+panel is a full operations console for the server, in eleven screens. It
+works in place: sorting, filtering, switching tabs, saving and *Reload* update
+what is on screen and leave you where you were, with open rows and unsaved
+edits intact. Filters, sorting, page and tab live in the address, so a view can
+be bookmarked, and Back returns to the spot you left.
 
-**Overview** — headline totals (users, storage, cloud saves, backups), a
-30-day activity chart, a live feed of what the server has been doing, the
-biggest users and games, and a year of playtime. Anything that needs a human
-gets an alert at the top with the screen that fixes it: uploads that never
-finished, saves whose bytes are missing, users sitting at their quota.
+**Overview** — headline totals (users, storage, cloud saves, backups), the
+games that fill the disk drawn to scale by their artwork, a 30-day activity
+chart, a feed of what the server has been doing, the biggest users, and a year
+of playtime. Anything that needs a human is listed under *Needs attention* with
+the screen that fixes it: uploads that never finished, saves whose bytes are
+missing, users out of space, scheduled tasks that failed.
 
 **History** — the full event log, searchable and filterable by category
 (sync / admin / auth / system), severity, kind, user and date range. It records
@@ -214,11 +219,10 @@ environment default, whether an override is saved, and what is in force.
 
 #### Per-user limits
 
-A user's page in the panel carries a **Limits** card: the storage quota, the
+A user's page in the panel has a **Limits** form: the storage quota, the
 backups-per-game limit and automatic save deletion, each either following the
-server's setting or set for that account alone. The directory marks accounts
-that have their own with a *custom limits* pill, and *Follow the server* on the
-card drops them again.
+server's setting or set for that account alone. The *Users* screen says which
+accounts have their own limits, and *Follow the server* drops them again.
 
 Turning **automatic save deletion** off — for one user or server-wide — stops
 the server deleting a save it is replacing:
@@ -232,13 +236,13 @@ the server deleting a save it is replacing:
 
 Kept versions hold on to their bytes, so they count against the owner's quota
 until something deletes them. Turning deletion back on clears a game's kept
-versions on its next sync; the *Delete retained older versions* task under
+versions on its next sync; the *Delete older versions* task under
 *Schedule* clears the rest, for games nobody syncs any more. Uploads that never finished
 are swept regardless — they are abandoned bytes, not a save anyone chose.
 
-Everywhere else: ⌘K (Ctrl-K) opens a command palette that jumps to any screen
-or searches users and games, and the panel follows your system light/dark
-theme with a toggle to override it.
+Everywhere else: ⌘K (Ctrl-K) opens a search that jumps to any screen, user or
+game, and the panel follows your system light/dark theme with a button to
+override it.
 
 ### User portal
 
@@ -286,10 +290,11 @@ announcing everyone who was already here as newly arrived. Set the variable to
 
 ### The schedule
 
-Seven jobs run unattended: the database backup, the sweep of abandoned
-uploads, the orphaned-blob collection, the history prune, the game-metadata
-refresh, the token-cache clear and the database compaction. *Schedule* lists
-them; opening one shows what starts it, runs it now, and holds its log.
+Eight jobs can run unattended: the database backup, the sweep of abandoned
+uploads, the orphaned-blob collection, the deletion of older versions, the
+history prune, the game-metadata refresh, the token-cache clear and the
+database compaction. *Schedule* lists them with a switch each; opening one
+shows what starts it, runs it now, and holds its log.
 
 Each carries a list of triggers, and any one firing runs it:
 
@@ -400,13 +405,20 @@ The panel is deliberately modular, one module per screen:
 | Unattended work | a `Job` in `src/jobs.rs` (run by hand and by the schedule alike), triggered from `src/triggers.rs`, timed by `src/schedule.rs` |
 | Screen | `static/admin/js/views/<area>.js`, routed in `static/admin/js/main.js` |
 | Navigation | the `NAV` table in `static/admin/js/components/shell.js` |
-| Shared UI | `static/shared/js/` — design system, tables, charts, dialogs, toasts |
+| Shared UI | `static/shared/js/components/` — tables, charts, forms, dialogs, toasts |
+| Look | `static/shared/app.css` — colours, type, spacing and every class, with the rules at the top |
 | Portal | `src/portal/` and `static/portal/`, over the same shared UI |
 
 A new screen is a new module, a new view file and one line in each of the three
 registries; nothing else needs to change. Both front ends are embedded in the
 binary and served from one place (`src/assets.rs`), so there is still a single
 artifact to deploy — add a row there when you add a file under `static/`.
+
+A screen is an object with a `create` that builds its nodes once and a `load`
+that fetches and puts the answer into them (`static/shared/js/stage.js` has the
+details). `load` runs again for every change of the address and every *Reload*,
+so nothing in it may rebuild the screen: that is what keeps the scroll
+position, the focus and half-typed text.
 
 To record something new in the log, build an `events::Event` and hand it to
 `events::record`; the History screen, the audit trail and every webhook pick it
@@ -605,7 +617,7 @@ Notable behaviour:
   screenshot, on a loop.
 - **Nothing is visible until it is complete.** A reservation whose upload never
   arrived shows on no profile, counts against the quota while its bytes sit on
-  disk, and is swept by *Maintenance → Sweep abandoned uploads*.
+  disk, and is swept by *Schedule → Sweep abandoned uploads*.
 - **Profiles with nothing here.** An empty `GET /users/{id}/souvenirs` sends
   the launcher to official Hydra for that profile, so a Hydra Cloud
   subscriber's souvenirs still show to your members — whether they have never
@@ -792,7 +804,7 @@ Advertised as `screenshots-hd`.
 
 #### When a copy does not arrive
 
-The panel's **Events** screen records every step, under the `hd_screenshot.`
+The panel's **History** screen records every step, under the `hd_screenshot.`
 family (filter by it, or by user):
 
 | Event | When |

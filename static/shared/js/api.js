@@ -8,13 +8,14 @@
 
 export class ApiError extends Error {
   constructor(message, status) {
-    super(message);
+    /* The API writes "wrong password"; on screen it is a sentence. */
+    super(message.charAt(0).toUpperCase() + message.slice(1));
     this.name = "ApiError";
     this.status = status;
   }
 }
 
-/** Fired when the session is gone; main.js swaps in the login screen. */
+/** Fired on any 401; main.js swaps in the sign-in screen. */
 export const events = new EventTarget();
 
 function url(path, query) {
@@ -39,21 +40,21 @@ async function request(path, { method = "GET", body, raw, query, signal } = {}) 
     });
   } catch (error) {
     if (error.name === "AbortError") throw error;
-    throw new ApiError("Can't reach the server", 0);
-  }
-
-  if (response.status === 401) {
-    events.dispatchEvent(new CustomEvent("unauthorized"));
-    throw new ApiError("Session expired", 401);
+    throw new ApiError("Can’t reach the server", 0);
   }
 
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));
-    throw new ApiError(detail.message || response.statusText, response.status);
+    if (response.status === 401) events.dispatchEvent(new CustomEvent("unauthorized"));
+    throw new ApiError(detail.message || response.statusText || "Something went wrong", response.status);
   }
 
   if (response.status === 204) return null;
-  return response.json();
+  return response.json().catch((error) => {
+    if (error.name === "AbortError") throw error;
+    /* A proxy's own page, or an answer that was cut short. */
+    throw new ApiError("The server sent an answer this page can’t read", response.status);
+  });
 }
 
 export const api = {
@@ -62,6 +63,16 @@ export const api = {
   put: (path, body) => request(path, { method: "PUT", body }),
   del: (path) => request(path, { method: "DELETE" }),
 };
+
+/**
+ * One page of a list. The last row of the last page may be gone since, deleted
+ * or no longer matching: then it is the page before.
+ */
+export async function getPage(path, query, options) {
+  const page = await api.get(path, query, options);
+  const past = !page.rows.length && page.total && Number(query.page) > page.pageCount;
+  return past ? getPage(path, { ...query, page: page.pageCount }, options) : page;
+}
 
 /**
  * Sends a file as the whole request body.

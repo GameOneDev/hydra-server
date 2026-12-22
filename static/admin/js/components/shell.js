@@ -1,169 +1,171 @@
-/** The frame every screen renders inside: sidebar, top bar, content area. */
+/** The frame every screen sits in: the sidebar and the top bar. */
 
-import { h, icon, fill } from "/assets/shared/js/dom.js";
+import { h, icon, mark, fill } from "/assets/shared/js/dom.js";
 import * as fmt from "/assets/shared/js/format.js";
-import { navigate } from "/assets/shared/js/router.js";
-import { theme, toggleTheme } from "/assets/admin/js/store.js";
-import { api } from "/assets/shared/js/api.js";
-import { toast } from "/assets/shared/js/components/ui.js";
+import { themeButton } from "/assets/shared/js/theme.js";
+import { act, iconButton, openOverlay } from "/assets/shared/js/components/ui.js";
+
+const saves = (data) => data.cloudSaves.committed + data.backups.total + data.emulationSaves.total;
 
 /** Adding a screen: one entry here, one route in main.js, one view file. */
 export const NAV = [
-  { group: "Monitor", items: [
-    { route: "/", label: "Overview", icon: "overview" },
-    { route: "/users", label: "Users", icon: "users", count: (data) => data?.users?.total },
-    { route: "/saves", label: "Saves", icon: "saves", count: (data) =>
-        (data?.cloudSaves?.committed ?? 0) + (data?.backups?.total ?? 0) + (data?.emulationSaves?.total ?? 0) },
-    { route: "/games", label: "Games", icon: "games", count: (data) => data?.library?.games },
-    { route: "/reports", label: "Reports", icon: "flag", count: (data) => data?.souvenirs?.openReports || null },
-    { route: "/events", label: "History", icon: "clock" },
-  ] },
-  { group: "Operate", items: [
-    { route: "/storage", label: "Storage", icon: "storage" },
-    { route: "/maintenance", label: "Maintenance", icon: "tools" },
-    { route: "/schedule", label: "Schedule", icon: "calendar" },
-    { route: "/webhooks", label: "Webhooks", icon: "share" },
-    { route: "/settings", label: "Settings", icon: "settings" },
-  ] },
+  [
+    { route: "/", label: "Overview", icon: "layout-dashboard" },
+    { route: "/users", label: "Users", icon: "users", count: (data) => data.users.total },
+    { route: "/saves", label: "Saves", icon: "save", count: saves },
+    { route: "/games", label: "Games", icon: "gamepad-2", count: (data) => data.library.games },
+    /* Only the ones waiting for a decision, and only when there are any. */
+    { route: "/reports", label: "Reports", icon: "flag", due: true, count: (data) => data.souvenirs.openReports || null },
+    { route: "/events", label: "History", icon: "history" },
+  ],
+  [
+    { route: "/storage", label: "Storage", icon: "hard-drive" },
+    { route: "/maintenance", label: "Maintenance", icon: "wrench" },
+    { route: "/schedule", label: "Schedule", icon: "calendar-clock" },
+    { route: "/webhooks", label: "Webhooks", icon: "webhook" },
+    { route: "/settings", label: "Settings", icon: "sliders-horizontal" },
+  ],
 ];
 
-export function createShell({ onSearch }) {
-  const navItems = new Map();
+/** The keys that open the search, as this computer writes them. */
+export const SEARCH_KEYS = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K";
 
-  const nav = h("nav", { class: "nav" });
-  for (const group of NAV) {
-    nav.append(h("div", { class: "nav-group-label", text: group.group }));
-    for (const item of group.items) {
-      const count = h("span", { class: "count" });
-      const link = h(
-        "a",
-        { class: "nav-item", href: `#${item.route}` },
-        icon(item.icon),
-        h("span", { text: item.label }),
-        count,
-      );
-      navItems.set(item.route, { link, count, item });
-      nav.append(link);
-    }
-  }
+/** The sidebar's content. Built twice: beside the page, and in the drawer
+ *  that replaces it on a small screen. */
+function sidebar() {
+  const items = [];
+  const link = (item) => {
+    const count = h("span", { class: `count${item.due ? " due" : ""}` });
+    const node = h("a", { href: `#${item.route}` }, icon(item.icon), item.label, count);
+    items.push({ item, node, count });
+    return node;
+  };
 
-  const footer = h("div", { class: "sidebar-footer" });
+  const version = h("span");
+  const uptime = h("span");
+  const address = h("span", { class: "mono cut" });
 
-  const sidebar = h(
-    "aside",
-    { class: "sidebar" },
+  const node = h(
+    "div",
+    { class: "side-in" },
+    h("a", { class: "brand", href: "#/" }, mark(), "Hydra Server"),
+    h("nav", { class: "nav", "aria-label": "Data" }, ...NAV[0].map(link)),
+    h("nav", { class: "nav", "aria-label": "Server" }, ...NAV[1].map(link)),
     h(
-      "a",
-      { class: "brand", href: "#/" },
-      h("div", { class: "brand-mark", text: "H" }),
+      "div",
+      { class: "server-info" },
+      version,
+      uptime,
+      address,
+      /* The homepage: its button sets a launcher up for this server. */
       h(
-        "div",
-        { class: "brand-text stack" },
-        h("span", { class: "brand-name", text: "Hydra Server" }),
-        h("span", { class: "brand-sub", text: "admin console" }),
+        "a",
+        {
+          href: "/",
+          target: "_blank",
+          rel: "noopener",
+          title: "A page to share with players. Its button sets Hydra up to use this server.",
+        },
+        icon("link-2"),
+        "Launcher setup page",
       ),
     ),
-    nav,
-    footer,
   );
 
-  const title = h("h1", { text: "Overview" });
-  const subtitle = h("span", { class: "subtitle" });
-  const actions = h("div", { class: "row", style: { gap: "8px" } });
+  return {
+    node,
+    setActive(path) {
+      for (const { item, node } of items) {
+        const active = item.route === "/" ? path === "/" : path === item.route || path.startsWith(`${item.route}/`);
+        if (active) node.setAttribute("aria-current", "page");
+        else node.removeAttribute("aria-current");
+      }
+    },
+    setOverview(data) {
+      for (const { item, count } of items) {
+        const value = item.count?.(data);
+        count.textContent = value === undefined || value === null ? "" : fmt.compact(value);
+      }
+      version.textContent = `Version ${data.server.version}`;
+      uptime.textContent = `Up ${fmt.duration(data.server.uptimeSeconds)}`;
+      address.textContent = data.server.publicUrl;
+      address.title = data.server.publicUrl;
+    },
+  };
+}
 
-  const themeButton = h(
-    "button",
-    { class: "btn ghost icon-only", "aria-label": "Toggle theme", onclick: () => {
-      toggleTheme();
-      themeButton.replaceChildren(icon(theme() === "light" ? "moon" : "sun"));
-      dispatchEvent(new CustomEvent("hydra:theme"));
-    } },
-    icon(theme() === "light" ? "moon" : "sun"),
-  );
+/** @param handlers `onSearch`, `onReload` and `onSignOut`; the last two may
+ *  return a promise, which the button waits for. */
+export function createShell({ onSearch, onReload, onSignOut }) {
+  const side = sidebar();
+  let path = "/";
+  let data = null;
 
-  const topbar = h(
+  const openMenu = () => {
+    const menu = sidebar();
+    menu.setActive(path);
+    if (data) menu.setOverview(data);
+    const close = openOverlay("drawer menu-drawer", "Menu", menu.node);
+    /* Also for the screen that is already open. */
+    menu.node.addEventListener("click", (event) => {
+      if (event.target.closest("a")) close();
+    });
+  };
+
+  const title = h("h1", {});
+  const actions = h("div", { class: "row" });
+  const content = h("main", { class: "page", tabindex: "-1" });
+
+  const top = h(
     "header",
-    { class: "topbar" },
-    h("div", { class: "stack" }, title, subtitle),
-    h("span", { class: "spacer" }),
-    actions,
+    { class: "top" },
     h(
-      "button",
-      { class: "btn", onclick: () => onSearch() },
-      icon("search", 14),
-      h("span", { text: "Search" }),
-      h("span", { class: "kbd", text: "⌘K" }),
-    ),
-    h("button", { class: "btn ghost icon-only", "aria-label": "Reload", onclick: () =>
-      dispatchEvent(new CustomEvent("hydra:refresh")) }, icon("refresh")),
-    themeButton,
-    h(
-      "button",
-      {
-        class: "btn ghost icon-only",
-        "aria-label": "Sign out",
-        onclick: async () => {
-          await api.post("/admin/api/logout").catch(() => {});
-          location.reload();
-        },
-      },
-      icon("logout"),
+      "div",
+      { class: "top-in" },
+      h("button", { type: "button", class: "icon-btn menu-button", "aria-label": "Menu", onclick: openMenu }, icon("menu")),
+      title,
+      actions,
+      h(
+        "button",
+        { type: "button", class: "search-button", "aria-label": "Search", title: `Search (${SEARCH_KEYS})`, onclick: onSearch },
+        icon("search"),
+        h("span", { text: "Search" }),
+        h("kbd", { text: SEARCH_KEYS }),
+      ),
+      iconButton("rotate-cw", "Reload", { onclick: (event) => act(event.currentTarget, onReload) }),
+      themeButton(),
+      iconButton("log-out", "Sign out", { onclick: (event) => act(event.currentTarget, onSignOut) }),
     ),
   );
 
-  const content = h("main", { class: "content" });
-  const root = h("div", { class: "shell" }, sidebar, h("div", { class: "main" }, topbar, content));
+  const root = h("div", { class: "app" }, h("aside", { class: "side" }, side.node), h("div", { class: "main" }, top, content));
 
   return {
     root,
     content,
 
-    setHeader({ title: pageTitle, subtitle: pageSubtitle, actions: pageActions }) {
-      title.textContent = pageTitle ?? "";
-      subtitle.textContent = pageSubtitle ?? "";
-      fill(actions, pageActions ?? null);
-    },
-
-    setActive(path) {
-      for (const [route, { link }] of navItems) {
-        const active = route === "/" ? path === "/" : path.startsWith(route);
-        if (active) link.setAttribute("aria-current", "page");
-        else link.removeAttribute("aria-current");
-      }
-    },
-
-    setOverview(data) {
-      for (const { count, item } of navItems.values()) {
-        const value = item.count?.(data);
-        count.textContent = value === undefined || value === null ? "" : fmt.compact(value);
-      }
-
+    /** `crumbs` are the screens above this one: `[["Users", "/users"]]`. */
+    setHeader({ title: name, crumbs = [], actions: buttons = null }) {
       fill(
-        footer,
-        h("span", { text: `v${data?.server?.version ?? "?"}` }),
-        h("span", { text: `up ${fmt.duration(data?.server?.uptimeSeconds ?? 0)}` }),
-        h("span", { class: "truncate", title: data?.server?.publicUrl ?? "", text: data?.server?.publicUrl ?? "" }),
-        // the homepage: its button sets a launcher up (hydra#64)
-        h("a", {
-          href: "/",
-          target: "_blank",
-          rel: "noopener",
-          title: "Share this page with players: its button sets Hydra up to use this server",
-          text: "Launcher setup link",
-        }),
+        title,
+        ...crumbs.flatMap(([label, href]) => [
+          h("a", { href: `#${href}`, text: label }),
+          h("span", { class: "slash", "aria-hidden": "true", text: "/" }),
+        ]),
+        h("span", { class: "cut", text: name ?? "" }),
       );
+      fill(actions, buttons);
+      document.title = name && name !== "Overview" ? `${name}, Hydra Server` : "Hydra Server admin";
+    },
+
+    setActive(next) {
+      path = next;
+      side.setActive(path);
+    },
+
+    setOverview(next) {
+      data = next;
+      side.setOverview(data);
     },
   };
 }
-
-/** Small helper for views: a header action button. */
-export function headerButton(label, iconName, onClick, { primary = false } = {}) {
-  return h(
-    "button",
-    { class: `btn${primary ? " primary" : ""}`, onclick: onClick },
-    iconName ? icon(iconName, 14) : null,
-    h("span", { text: label }),
-  );
-}
-
-export { toast, navigate };

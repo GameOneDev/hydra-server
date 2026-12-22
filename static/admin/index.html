@@ -1,11 +1,12 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" data-theme-key="hydra-admin-theme">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="color-scheme" content="dark light" />
-<title>Hydra Server — Admin</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%237c6bff'/><path d='M9 22V10h3v4.6h8V10h3v12h-3v-4.6h-8V22z' fill='white'/></svg>" />
+<title>Hydra Server admin</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23161616'/><path fill='%23ededed' d='M6 6h6v6H6zM6 13h6v6H6zM6 20h6v6H6zM13 13h6v6h-6zM20 6h6v6h-6zM20 13h6v6h-6zM20 20h6v6h-6z'/></svg>" />
+<link rel="preload" href="/assets/shared/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="stylesheet" href="/assets/shared/app.css" />
 <script>
   /* Theme before first paint: a flash of the wrong theme on every load is
@@ -21,6 +22,6 @@
 <body>
 <div id="app" aria-busy="true"></div>
 <script type="module" src="/assets/admin/js/main.js"></script>
-<noscript>The admin panel needs JavaScript enabled.</noscript>
+<noscript>The admin panel needs JavaScript.</noscript>
 </body>
 </html>

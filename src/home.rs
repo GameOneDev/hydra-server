@@ -67,20 +67,50 @@ struct Panels {
     portal: bool,
 }
 
+/// What the memory card on the page has written on its label: the address
+/// without the parts nobody reads out loud.
+fn card_label(public_url: &str) -> String {
+    let Ok(url) = reqwest::Url::parse(public_url) else {
+        return public_url.to_string();
+    };
+    match (url.host_str(), url.port()) {
+        (Some(host), Some(port)) => format!("{host}:{port}"),
+        (Some(host), None) => host.to_string(),
+        (None, _) => public_url.to_string(),
+    }
+}
+
+/// The fifteen blocks of a memory card, with the H of the logo among them.
+fn blocks() -> String {
+    const LIT: [&str; 3] = [".x.x.", ".xxx.", ".x.x."];
+    LIT.iter()
+        .flat_map(|row| row.chars())
+        .map(|block| {
+            if block == 'x' {
+                r#"<i class="on"></i>"#
+            } else {
+                "<i></i>"
+            }
+        })
+        .collect()
+}
+
 /// The page. `problem`: why launchers can't use `public_url` (it is still
 /// shown, so whoever runs the server sees what to fix).
 fn render(public_url: &str, problem: Option<&str>, panels: Panels) -> String {
     let url = escape(public_url);
     let link = escape(&deep_link(public_url));
+    let label = escape(&card_label(public_url));
+    let blocks = blocks();
     let problem = problem
         .map(|problem| {
             format!(
-                r#"<div class="alert warning"><div class="stack"><span class="title">This address may not work for launchers</span><span class="detail">{}</span></div></div>"#,
+                r#"<div class="notice warn" role="alert"><svg class="icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01"/></svg><div><b>This address may not work for launchers</b>{}</div></div>"#,
                 escape(problem)
             )
         })
         .unwrap_or_default();
-    let links: Vec<&str> = [
+    let links: String = [
         panels.portal.then_some(r#"<a href="/portal">My saves</a>"#),
         panels
             .admin
@@ -92,10 +122,7 @@ fn render(public_url: &str, problem: Option<&str>, panels: Panels) -> String {
     let footer = if links.is_empty() {
         String::new()
     } else {
-        format!(
-            r#"<p class="muted small" style="margin: 0; text-align: center">{}</p>"#,
-            links.join(" · ")
-        )
+        format!(r#"<nav class="foot" aria-label="This server">{links}</nav>"#)
     };
     format!(
         r##"<!doctype html>
@@ -105,8 +132,9 @@ fn render(public_url: &str, problem: Option<&str>, panels: Panels) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="color-scheme" content="dark light" />
 <meta name="robots" content="noindex" />
-<title>Hydra cloud storage</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%237c6bff'/><path d='M9 22V10h3v4.6h8V10h3v12h-3v-4.6h-8V22z' fill='white'/></svg>" />
+<title>Add this server to Hydra</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23161616'/><path fill='%23ededed' d='M6 6h6v6H6zM6 13h6v6H6zM6 20h6v6H6zM13 13h6v6h-6zM20 6h6v6h-6zM20 13h6v6h-6zM20 20h6v6h-6z'/></svg>" />
+<link rel="preload" href="/assets/shared/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="stylesheet" href="/assets/shared/app.css" />
 <script>
   try {{
@@ -115,28 +143,32 @@ fn render(public_url: &str, problem: Option<&str>, panels: Panels) -> String {
 </script>
 </head>
 <body>
-<div class="login-page">
-  <main class="login-card" style="width: min(460px, 100%)">
-    <div class="row">
-      <div class="brand-mark">H</div>
-      <div class="stack">
-        <h1>Add this server to Hydra</h1>
-        <span class="muted small">self-hosted cloud storage</span>
-      </div>
-    </div>
-    <p class="text-2" style="margin: 0">Keep your cloud saves, achievements and playtime on this server instead of Hydra Cloud. Your Hydra account and friends stay the same.</p>
+<main class="home">
+  <div class="home-text">
+    <h1>Add this server to Hydra</h1>
+    <p class="intro">Your cloud saves, achievements and playtime are kept here instead of on Hydra Cloud. Your Hydra account and friends stay the same.</p>
     {problem}
-    <a class="btn primary" id="open" href="{link}" style="justify-content: center">Add to Hydra</a>
-    <p class="muted small" style="margin: 0">Hydra opens <b>Settings → Self-hosted cloud storage</b> with this server filled in and tests it. Check the address, then press <b>Save</b>.</p>
-    <hr style="border: none; border-top: 1px solid var(--border); margin: 4px 0; width: 100%" />
-    <p class="muted small" style="margin: 0">Nothing happened? Hydra may be too old for this button (it needs a 5.x build), or not installed here. Paste this address in <b>Settings → Self-hosted cloud storage</b> (4.4.x: <b>Settings → Integrations → Self-hosted cloud storage</b>):</p>
-    <div class="row" style="gap: 8px">
-      <code class="mono truncate" id="url" style="flex: 1; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2)">{url}</code>
-      <button class="btn" id="copy" type="button">Copy</button>
-    </div>
+    <a class="btn primary" id="open" href="{link}">Add to Hydra</a>
+    <p class="hint">Hydra opens its settings with this server filled in and tests it. Check the address, then press <b>Save</b>.</p>
+    <section>
+      <h2>If the button does nothing</h2>
+      <p class="hint">Hydra may not be installed here, or it is older than 5.0. In Hydra, open <b>Settings</b>, then <b>Self-hosted cloud storage</b>, and paste this address. In 4.4 it is under <b>Settings</b>, then <b>Integrations</b>.</p>
+      <div class="address">
+        <code class="mono" id="url">{url}</code>
+        <button class="btn small" id="copy" type="button">Copy</button>
+      </div>
+    </section>
     {footer}
-  </main>
-</div>
+  </div>
+  <div class="memory-card" aria-hidden="true">
+    <div class="grip"></div>
+    <div class="sticker">
+      <div class="blocks">{blocks}</div>
+      <p class="mono">{label}</p>
+    </div>
+    <div class="contacts"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  </div>
+</main>
 <script>
   document.getElementById("copy").addEventListener("click", async (event) => {{
     const button = event.currentTarget;
@@ -184,8 +216,19 @@ mod tests {
         ));
         assert!(page.contains("https://hydra.example.com/&lt;x&gt;</code>"));
         assert!(!page.contains("<x>"));
-        assert!(!page.contains("alert warning"));
+        assert!(!page.contains("notice warn"));
         assert!(!page.contains("/admin") && !page.contains("/portal"));
+    }
+
+    #[test]
+    fn the_card_carries_the_short_address() {
+        assert_eq!(card_label("https://hydra.example.com"), "hydra.example.com");
+        assert_eq!(
+            card_label("http://192.168.1.10:8788/cloud"),
+            "192.168.1.10:8788"
+        );
+        assert_eq!(card_label("not a url"), "not a url");
+        assert_eq!(blocks().matches("<i").count(), 15);
     }
 
     #[test]
@@ -198,9 +241,7 @@ mod tests {
                 portal: true,
             },
         );
-        assert!(
-            both.contains(r#"<a href="/portal">My saves</a> · <a href="/admin">Admin panel</a>"#)
-        );
+        assert!(both.contains(r#"<a href="/portal">My saves</a><a href="/admin">Admin panel</a>"#));
         let admin = render(
             "https://h.example",
             None,
@@ -217,7 +258,7 @@ mod tests {
         let problem = crate::config::public_url_problem("http://0.0.0.0:8788", None);
         assert!(problem.is_some());
         let page = render("http://0.0.0.0:8788", problem.as_deref(), Panels::default());
-        assert!(page.contains("alert warning"));
+        assert!(page.contains("notice warn"));
     }
 
     /// Over the assembled router: `/` is the page, and the launcher's own

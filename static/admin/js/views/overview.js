@@ -1,319 +1,277 @@
-/** The dashboard: is anything wrong, what is here, what changed lately. */
+/** What this server holds, what needs someone, and what happened lately. */
 
-import { h, icon, fill } from "/assets/shared/js/dom.js";
+import { h, fill } from "/assets/shared/js/dom.js";
 import * as fmt from "/assets/shared/js/format.js";
 import { api } from "/assets/shared/js/api.js";
 import { overview as loadOverview } from "/assets/admin/js/store.js";
-import { navigate } from "/assets/shared/js/router.js";
-import { card, statTile, alertRow, emptyState, pill } from "/assets/shared/js/components/ui.js";
-import { areaChart, stackedBar, barList, heatmap } from "/assets/shared/js/components/charts.js";
+import { alertList, empty, facts, more, section, segmented, shares, storageShares, totals } from "/assets/shared/js/components/ui.js";
+import { byteUnit, dayBars, playtime, treemap } from "/assets/shared/js/components/charts.js";
+import { eventFeed } from "/assets/shared/js/components/events.js";
 
-/* Events already carry a human summary, so the feed only has to pick an icon
-   and get out of the way. */
-const CATEGORY_ICONS = { sync: "saves", admin: "tools", auth: "user", system: "storage" };
-const SEVERITY_TONE = { critical: "critical", warning: "warning", info: "" };
+const DAYS = 30;
+/* A year of whole weeks, and a day more where the date is behind the server's. */
+const YEAR = 372;
+const OTHER_CATEGORIES = ["auth", "admin", "system"];
+const CATEGORY_NAMES = { sync: "Syncs", auth: "Sign-ins", admin: "Admin", system: "System" };
 
 export default {
   title: "Overview",
-  subtitle: "Everything this server is holding right now",
 
-  async render(ctx) {
-    const [data, trends, activity, playtime] = await Promise.all([
-      loadOverview({ force: true }),
-      api.get("/admin/api/trends", { days: 30 }),
-      api.get("/admin/api/events", { perPage: 12 }),
-      api.get("/admin/api/playtime", { days: 364 }),
-    ]);
+  create() {
+    const headline = h("div");
+    const gamesNote = h("span");
+    const map = treemap({ height: 536 });
+    const mapEmpty = h("div");
+    const attentionNote = h("span");
+    const attention = h("div");
+    const attentionSection = section({ title: "Needs attention", note: attentionNote }, attention);
+    attentionSection.classList.add("first");
+    const activity = activityChart();
+    const feed = h("div");
+    const byType = h("div");
+    const topUsers = h("div");
+    const launchers = h("div");
+    const played = playtime({ caption: "by all users in the last year", everyone: true });
+    const earlier = h("p", { class: "hint", style: { marginTop: "16px" }, hidden: true });
 
-    ctx.setHeader({
-      title: "Overview",
-      subtitle: `${fmt.plural(data.users.total, "user")} · ${fmt.bytes(data.server.storedBytes)} stored · up ${fmt.duration(data.server.uptimeSeconds)}`,
-    });
-
-    return h(
+    /* Two columns that stack on their own, so neither waits for the other: the
+       list of alerts has no fixed length. */
+    const node = h(
       "div",
-      { class: "grid" },
-      data.alerts.length ? alerts(data.alerts) : null,
-      tiles(data),
+      { class: "stack" },
       h(
         "div",
-        { class: "grid split" },
-        activityChart(trends),
-        card({
-          title: "Storage",
-          subtitle: fmt.bytes(data.server.storedBytes),
-          actions: h("button", {
-            class: "btn small",
-            text: "Details",
-            onclick: () => navigate("/storage"),
-          }),
-          body: h(
-            "div",
-            { class: "card-body" },
-            stackedBar(data.storage.map((entry) => ({ label: entry.label, value: entry.bytes }))),
-            h(
-              "dl",
-              { class: "kv", style: { marginTop: "16px" } },
-              h("dt", { text: "Deduplicated" }),
-              h("dd", {
-                text: `${fmt.bytes(data.cloudSaves.bytes)} on disk for ${fmt.bytes(data.cloudSaves.logicalBytes)} of files`,
-              }),
-              h("dt", { text: "Database" }),
-              h("dd", { text: fmt.bytes(data.server.databaseBytes) }),
-              h("dt", { text: "Per-user quota" }),
-              h("dd", { text: fmt.quota(data.settings.maxBytesPerUser) }),
-            ),
-          ),
-        }),
-      ),
-      h(
-        "div",
-        { class: "grid split" },
-        card({
-          title: "Recent activity",
-          actions: h("button", {
-            class: "btn small",
-            text: "Full history",
-            onclick: () => navigate("/events"),
-          }),
-          body: activity.rows.length
-            ? h("div", { class: "card-body", style: { display: "grid", gap: "14px" } }, ...activity.rows.map(activityRow))
-            : emptyState("Nothing has happened yet", "Activity shows up here as it arrives.", "clock"),
-        }),
+        {},
+        headline,
         h(
           "div",
-          { class: "grid" },
-          card({
-            title: "Top users by storage",
-            body: h(
-              "div",
-              { class: "card-body" },
-              trends.topUsers.length
-                ? barList(
-                    trends.topUsers.map((entry) => ({
-                      label: h("a", {
-                        class: "truncate",
-                        href: `#/users/${encodeURIComponent(entry.user.id)}`,
-                        text: entry.user.displayName || entry.user.id,
-                      }),
-                      value: entry.bytes,
-                    })),
-                  )
-                : emptyState("No users yet", null, "users"),
-            ),
-          }),
-          launcherVersions(data.users.launchers),
-          card({
-            title: "Top games by storage",
-            body: h(
-              "div",
-              { class: "card-body" },
-              trends.topGames.length
-                ? barList(
-                    trends.topGames.map((entry) => ({
-                      label: h("a", {
-                        class: "truncate",
-                        href: `#/games/${encodeURIComponent(entry.game.shop)}/${encodeURIComponent(entry.game.objectId)}`,
-                        text: fmt.gameName(entry.game),
-                      }),
-                      value: entry.bytes,
-                    })),
-                  )
-                : emptyState("No games yet", null, "games"),
-            ),
-          }),
+          { class: "cols merge" },
+          h(
+            "div",
+            { class: "stack" },
+            section({ title: "Saves by game", note: gamesNote, actions: more("All games", "/games") }, map.node, mapEmpty),
+            activity.node,
+            section({ title: "Recent activity", actions: more("Full history", "/events") }, feed),
+          ),
+          h(
+            "div",
+            { class: "stack" },
+            attentionSection,
+            section({ title: "Storage by type", actions: more("Details", "/storage") }, byType),
+            section({ title: "Top users", note: "share of quota used", actions: more("All users", "/users?sort=storage&dir=desc") }, topUsers),
+            section({ title: "Launcher versions", note: "share of users" }, launchers),
+          ),
         ),
       ),
-      card({
-        title: "Playtime",
-        subtitle: `${fmt.duration(data.library.playtimeSeconds)} across all users`,
-        body: h("div", { class: "card-body" }, heatmap(playtime, { aggregate: true })),
-      }),
+      h("div", {}, played.node, earlier),
     );
+
+    return {
+      node,
+
+      async load({ signal }) {
+        const [data, trends, games, users, events, heat] = await Promise.all([
+          loadOverview(),
+          api.get("/admin/api/trends", { days: DAYS }, { signal }),
+          api.get("/admin/api/games", { sort: "storage", dir: "desc", perPage: 40 }, { signal }),
+          api.get("/admin/api/users", { sort: "storage", dir: "desc", perPage: 5 }, { signal }),
+          api.get("/admin/api/events", { perPage: 12 }, { signal }),
+          api.get("/admin/api/playtime", { days: YEAR }, { signal }),
+        ]);
+
+        fill(headline, figures(data));
+
+        const stored = games.rows.filter((entry) => entry.bytes > 0);
+        gamesNote.textContent = stored.length ? `${fmt.bytes(games.matchedBytes)} in ${fmt.plural(games.withBytes, "game")}` : "";
+        map.update(stored, {
+          bytes: games.matchedBytes - stored.reduce((sum, entry) => sum + entry.bytes, 0),
+          names: [],
+          count: games.withBytes - stored.length,
+        });
+        fill(mapEmpty, stored.length ? null : empty("No saves yet", "Games show up here once a launcher uploads its first save."));
+
+        attentionNote.textContent = data.alerts.length || "";
+        fill(attention, data.alerts.length ? alertList(data.alerts) : empty("Nothing right now", "Failed tasks, reports, full quotas and stuck uploads show up here."));
+
+        activity.update(trends);
+        fill(feed, events.rows.length ? eventFeed(events.rows) : empty("Nothing has happened yet", "Syncs and sign-ins show up here as they arrive."));
+
+        fill(
+          byType,
+          storageShares(data.storage, {
+            counts: {
+              cloudSaves: data.cloudSaves.committed,
+              backups: data.backups.total,
+              emulationSaves: data.emulationSaves.total,
+              artwork: data.artwork.uploaded,
+              souvenirs: data.souvenirs.total,
+              hdScreenshots: data.hdScreenshots.total,
+            },
+          }),
+          facts(
+            [
+              /* Older versions and unfinished uploads take space too, so there
+                 may be nothing to boast about. */
+              data.cloudSaves.logicalBytes > data.cloudSaves.bytes
+                ? ["Saved by sharing files", fmt.bytes(data.cloudSaves.logicalBytes - data.cloudSaves.bytes)]
+                : null,
+              ["Database", fmt.bytes(data.server.databaseBytes)],
+              ["Quota per user", fmt.quota(data.settings.maxBytesPerUser)],
+            ],
+            { className: "spread ruled" },
+          ),
+        );
+
+        fill(
+          topUsers,
+          users.rows.length
+            ? shares(
+                users.rows.map((user) => ({
+                  label: fmt.userName(user),
+                  href: fmt.userPath(user),
+                  share: user.quotaRatio,
+                  limit: true,
+                  instead: user.quotaBytes ? null : "No quota",
+                  value: fmt.bytes(user.usedBytes),
+                })),
+              )
+            : empty("No users yet"),
+        );
+
+        fill(launchers, ...versions(data.users));
+        const inYear = heat.reduce((sum, day) => sum + day.totalSeconds, 0);
+        const inAll = data.library.playtimeSeconds;
+        played.update({ seconds: inYear, days: heat });
+        earlier.hidden = inAll <= inYear;
+        earlier.textContent = `${fmt.duration(inAll)} in total, with the years before this one.`;
+      },
+    };
   },
 };
 
-/** What the fleet is running, most-used build first. */
-function launcherVersions(launchers = []) {
-  const known = launchers.filter((entry) => entry.version);
-  const unknown = launchers.find((entry) => !entry.version);
-
-  return card({
-    title: "Launcher versions",
-    subtitle: known.length ? `${fmt.plural(known.length, "version")} in use` : null,
-    body: h(
-      "div",
-      { class: "card-body" },
-      launchers.length
-        ? barList(
-            launchers.map((entry) => ({
-              label: h("span", {
-                class: entry.version ? "mono" : "muted",
-                text: entry.version ? `v${entry.version}` : "not reported yet",
-              }),
-              value: entry.users,
-            })),
-            { formatValue: fmt.number },
-          )
-        : emptyState("No users yet", null, "users"),
-      unknown
-        ? h("div", {
-            class: "muted small",
-            style: { marginTop: "12px" },
-            text: `${fmt.plural(unknown.users, "account")} ${
-              unknown.users === 1 ? "hasn't" : "haven't"
-            } synced from a launcher since this landed.`,
-          })
-        : null,
-    ),
-  });
-}
-
-function alerts(list) {
-  return card({
-    title: "Needs attention",
-    subtitle: fmt.plural(list.length, "item"),
-    body: h("div", { class: "card-body", style: { display: "grid", gap: "10px" } }, ...list.map(alertRow)),
-  });
-}
-
-function tiles(data) {
-  return h(
-    "div",
-    { class: "grid cols-4" },
-    statTile({
-      label: "Users",
-      value: fmt.number(data.users.total),
-      sub: `${fmt.number(data.users.active7d)} active this week · ${fmt.number(data.users.new7d)} new`,
-      href: "#/users",
-    }),
-    statTile({
+function figures(data) {
+  return totals([
+    {
       label: "Stored",
       value: fmt.bytes(data.server.storedBytes),
-      sub: `${fmt.bytes(data.server.databaseBytes)} database`,
-      href: "#/storage",
-    }),
-    statTile({
-      label: "Cloud saves (v2)",
+      sub: `plus a ${fmt.bytes(data.server.databaseBytes)} database`,
+      href: "/storage",
+      large: true,
+    },
+    {
+      label: "Cloud saves",
       value: fmt.number(data.cloudSaves.committed),
-      sub: `${fmt.number(data.cloudSaves.files)} files${data.cloudSaves.pending ? ` · ${data.cloudSaves.pending} pending` : ""}`,
-      href: "#/saves?type=cloud",
-    }),
-    statTile({
-      label: "Backups & saves",
+      sub: [fmt.plural(data.cloudSaves.files, "file"), data.cloudSaves.pending ? `${fmt.number(data.cloudSaves.pending)} unfinished` : null]
+        .filter(Boolean)
+        .join(", "),
+      href: "/saves?type=cloud",
+    },
+    {
+      label: "Backups and emulation",
       value: fmt.number(data.backups.total + data.emulationSaves.total),
-      sub: `${fmt.number(data.backups.total)} legacy · ${fmt.number(data.emulationSaves.total)} emulation`,
-      href: "#/saves?type=legacy",
-    }),
-  );
+      sub: `${fmt.plural(data.backups.total, "backup")}, ${fmt.plural(data.emulationSaves.total, "emulation save")}`,
+      href: "/saves?type=legacy",
+    },
+    {
+      label: "Users",
+      value: fmt.number(data.users.total),
+      sub: `${fmt.number(data.users.active7d)} active this week, ${fmt.number(data.users.new7d)} new`,
+      href: "/users",
+    },
+  ]);
 }
 
-/** Activity over time, switchable between "how often" and "how much". */
-function activityChart(trends) {
-  const modes = {
-    events: {
-      label: "Events",
-      value: (point) =>
-        Object.entries(point)
-          .filter(([key]) => key !== "day" && key !== "bytes")
-          .reduce((sum, [, count]) => sum + count, 0),
-      format: fmt.number,
+/** Every version players use, and how many haven't said. */
+function versions({ launchers, total }) {
+  if (!launchers.length) return [empty("No users yet")];
+  const silent = launchers.find((entry) => !entry.version)?.users ?? 0;
+  return [
+    shares(
+      launchers.map((entry) => ({
+        label: entry.version ?? "Not reported",
+        href: entry.version ? `/users?q=${encodeURIComponent(entry.version)}` : null,
+        share: total ? entry.users / total : 0,
+        value: fmt.plural(entry.users, "user"),
+      })),
+    ),
+    silent
+      ? h("p", {
+          class: "hint",
+          style: { marginTop: "8px" },
+          text: `${fmt.plural(silent, "user")} ${silent === 1 ? "hasn’t" : "haven’t"} synced since the server started recording versions.`,
+        })
+      : null,
+  ];
+}
+
+/** Thirty days, as a count of events or as bytes uploaded. */
+function activityChart() {
+  let show = "events";
+  let days = [];
+
+  const note = h("span");
+  const bars = dayBars({ label: "Activity per day" });
+  const key = h(
+    "div",
+    { class: "key" },
+    h("span", {}, h("i"), "Syncs"),
+    h("span", { class: "b" }, h("i"), "Sign-ins, admin and system"),
+  );
+  const pick = segmented({
+    label: "What the chart shows",
+    value: show,
+    small: true,
+    options: [
+      { label: "Events", value: "events" },
+      { label: "Uploaded", value: "bytes" },
+    ],
+    onChange: (value) => {
+      show = value;
+      draw();
     },
-    bytes: { label: "Uploaded", value: (point) => point.bytes ?? 0, format: fmt.bytes },
-  };
+  });
 
-  let mode = "events";
-  const plot = h("div", { class: "card-body" });
+  const sum = (read) => days.reduce((total, day) => total + read(day), 0);
+  const rest = (day) => OTHER_CATEGORIES.reduce((total, category) => total + (day[category] ?? 0), 0);
 
-  /* The server only returns days that had something happen. A time series
-     with the quiet days missing lies about its own shape, so fill them. */
-  const byDay = new Map(trends.series.map((point) => [point.day, point]));
-  const window = [];
-  const cursor = new Date();
-  cursor.setDate(cursor.getDate() - (trends.days - 1));
-  for (let index = 0; index < trends.days; index += 1) {
-    const day = cursor.toISOString().slice(0, 10);
-    window.push(byDay.get(day) ?? { day });
-    cursor.setDate(cursor.getDate() + 1);
+  function draw() {
+    const events = show === "events";
+    note.textContent = events
+      ? fmt.plural(sum((day) => (day.sync ?? 0) + rest(day)), "event")
+      : `${fmt.bytes(sum((day) => day.bytes ?? 0))} uploaded`;
+    /* Keeps its room, so switching moves nothing below. */
+    key.style.visibility = events ? "" : "hidden";
+
+    bars.update(
+      days.map((day) => ({
+        day: day.day,
+        a: events ? (day.sync ?? 0) : (day.bytes ?? 0),
+        b: events ? rest(day) : 0,
+        tip: [
+          fmt.weekday(day.day),
+          [
+            ...["sync", ...OTHER_CATEGORIES].filter((category) => day[category]).map((category) => [CATEGORY_NAMES[category], fmt.number(day[category])]),
+            ["Uploaded", fmt.bytes(day.bytes ?? 0)],
+          ],
+        ],
+      })),
+      events ? { format: fmt.number } : { format: fmt.bytes, axis: (value) => (value ? fmt.bytes(value) : "0"), unitFor: byteUnit },
+    );
   }
 
-  const paint = () => {
-    const { value, format } = modes[mode];
-    const points = window.map((point) => ({ day: point.day, value: value(point) }));
+  return {
+    node: section({ title: `Last ${DAYS} days`, note, actions: pick.node }, bars.node, key),
 
-    fill(
-      plot,
-      points.length
-        ? areaChart(points, {
-            formatValue: format,
-            breakdown: (point) => {
-              const source = byDay.get(point.day) ?? {};
-              return Object.entries(source)
-                .filter(([key]) => CATEGORY_ICONS[key])
-                .map(([key, count]) => [key, fmt.number(count)]);
-            },
-          })
-        : emptyState("No activity in this window", "Charts fill in as launchers sync.", "clock"),
-    );
+    update(trends) {
+      /* The server leaves out days on which nothing happened. A chart without
+         them would hide the quiet ones, so they go back in. Its days are UTC. */
+      const known = new Map(trends.series.map((entry) => [entry.day, entry]));
+      const today = Date.now();
+      days = Array.from({ length: trends.days }, (_, index) => {
+        const day = new Date(today - (trends.days - 1 - index) * 86_400_000).toISOString().slice(0, 10);
+        return known.get(day) ?? { day };
+      });
+      draw();
+    },
   };
-
-  const toggle = h(
-    "div",
-    { class: "segmented" },
-    ...Object.entries(modes).map(([key, config]) =>
-      h("button", {
-        "aria-pressed": String(key === mode),
-        text: config.label,
-        onclick: (event) => {
-          mode = key;
-          for (const button of event.target.parentElement.children) {
-            button.setAttribute("aria-pressed", String(button === event.target));
-          }
-          paint();
-        },
-      }),
-    ),
-  );
-
-  paint();
-  return card({
-    title: "Activity",
-    subtitle: `last ${trends.days} days`,
-    actions: toggle,
-    body: plot,
-  });
-}
-
-function activityRow(entry) {
-  return h(
-    "div",
-    { class: "row", style: { alignItems: "flex-start", gap: "12px" } },
-    icon(CATEGORY_ICONS[entry.category] ?? "dot", 15),
-    h(
-      "div",
-      { class: "stack", style: { flex: 1, minWidth: 0 } },
-      h(
-        "div",
-        { class: "row", style: { gap: "6px" } },
-        entry.user?.id
-          ? h("a", {
-              class: "strong truncate",
-              href: `#/users/${encodeURIComponent(entry.user.id)}`,
-              text: entry.user.displayName || entry.user.id,
-            })
-          : h("span", { class: "strong", text: entry.actor ?? "server" }),
-        entry.severity !== "info" ? pill(entry.severity, SEVERITY_TONE[entry.severity]) : null,
-      ),
-      h("span", { class: "small truncate", text: entry.summary }),
-      entry.game?.objectId
-        ? h("span", { class: "muted small truncate", text: fmt.gameName(entry.game) })
-        : null,
-    ),
-    h(
-      "div",
-      { class: "stack right" },
-      h("span", { class: "muted small", text: fmt.relative(entry.at) }),
-      entry.sizeBytes ? h("span", { class: "small num", text: fmt.bytes(entry.sizeBytes) }) : null,
-    ),
-  );
 }

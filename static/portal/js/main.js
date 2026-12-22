@@ -1,184 +1,145 @@
 /**
- * The player's own view of what this server holds for them.
+ * The player's own view of what this server keeps for them.
  *
- * Same components and design system as the admin panel, a fraction of the
- * surface: sign in, see your storage, download or delete your own saves.
+ * The same foundation as the admin panel with a fraction of the surface: see
+ * what you have here, download it, delete it. Nothing is loaded from the admin
+ * panel; what both need is in shared/. Adding a screen means a file, a route
+ * and an entry in NAV.
  */
 
 import { api, events } from "/assets/shared/js/api.js";
-import { register, current, start, navigate } from "/assets/shared/js/router.js";
-import { h, icon } from "/assets/shared/js/dom.js";
+import { h, icon, mark } from "/assets/shared/js/dom.js";
 import * as fmt from "/assets/shared/js/format.js";
-import { avatar, toast, skeleton } from "/assets/shared/js/components/ui.js";
+import { register, start } from "/assets/shared/js/router.js";
+import { createStage } from "/assets/shared/js/stage.js";
+import { themeButton } from "/assets/shared/js/theme.js";
+import { act, avatar, iconButton, twoLines } from "/assets/shared/js/components/ui.js";
 
-import login from "/assets/portal/js/views/login.js";
+import { login, unavailable } from "/assets/portal/js/views/login.js";
 import home from "/assets/portal/js/views/home.js";
-import saves from "/assets/portal/js/views/saves.js";
+import saves, { game } from "/assets/portal/js/views/saves.js";
 import library from "/assets/portal/js/views/library.js";
 
 register("/", home);
 register("/saves", saves);
+register("/games/:shop/:objectId", game);
 register("/library", library);
 
-const THEME_KEY = "hydra-portal-theme";
+const TITLE = "My Hydra saves";
 const NAV = [
-  { route: "/", label: "Overview", icon: "overview" },
-  { route: "/saves", label: "My saves", icon: "saves" },
-  { route: "/library", label: "Achievements & more", icon: "trophy" },
+  { route: "/", label: "Overview" },
+  { route: "/saves", label: "Saves", within: "/games/" },
+  { route: "/library", label: "Library" },
 ];
 
 const app = document.getElementById("app");
-let content = null;
-let renderToken = 0;
-let signedIn = false;
+let shell = null;
+let stage = null;
 
 async function boot() {
   try {
-    const session = await api.get("/portal/api/session");
-    showApp(session);
+    showApp(await api.get("/portal/api/session"));
   } catch (error) {
-    if (error.status === 403) {
-      app.replaceChildren(
-        h("div", { class: "login-page" },
-          h("div", { class: "login-card" },
-            h("h1", { text: "Portal unavailable" }),
-            h("p", { class: "muted small", text: error.message }))),
-      );
-      return;
-    }
-    showLogin();
+    if (error.status === 403) showUnavailable(error.message);
+    else showLogin(error.status === 401 ? "" : error.message);
   } finally {
     app.removeAttribute("aria-busy");
   }
 }
 
-function showLogin() {
-  signedIn = false;
-  app.replaceChildren(login.render({ onSuccess: boot }));
+function showLogin(message) {
+  leave();
+  app.replaceChildren(login({ onSuccess: boot, message }));
+  app.querySelector("input")?.focus();
+}
+
+function showUnavailable(message) {
+  leave();
+  app.replaceChildren(unavailable({ message, onSignOut: signOut }));
+}
+
+function leave() {
+  stage?.clear();
+  shell = null;
+  stage = null;
+  document.title = TITLE;
+}
+
+async function signOut() {
+  await api.post("/portal/api/logout");
+  showLogin();
 }
 
 function showApp(session) {
-  signedIn = true;
-  const user = session.user;
-
-  const nav = h(
-    "nav",
-    { class: "tabs", style: { border: "none" } },
-    ...NAV.map((item) =>
-      h(
-        "a",
-        { class: "nav-item", href: `#${item.route}`, dataset: { route: item.route } },
-        icon(item.icon, 15),
-        h("span", { text: item.label }),
-      ),
-    ),
-  );
-
-  content = h("main", { class: "content" });
-
-  app.replaceChildren(
-    h(
-      "div",
-      { class: "portal-shell" },
-      h(
-        "header",
-        { class: "topbar" },
-        h("div", { class: "brand-mark", text: "H" }),
-        h(
-          "div",
-          { class: "stack" },
-          h("h1", { text: "My Hydra saves" }),
-          h("span", { class: "subtitle", text: session.server.publicUrl }),
-        ),
-        h("span", { class: "spacer" }),
-        h(
-          "a",
-          {
-            class: "btn ghost",
-            href: "/",
-            title: "Set up a Hydra launcher to use this server",
-          },
-          icon("external", 14),
-          h("span", { text: "Connect a launcher" }),
-        ),
-        h(
-          "div",
-          { class: "identity" },
-          avatar(user),
-          h("span", { class: "name truncate", text: user.displayName || user.id }),
-        ),
-        h(
-          "button",
-          {
-            class: "btn ghost icon-only",
-            "aria-label": "Toggle theme",
-            onclick: (event) => {
-              const next =
-                document.documentElement.dataset.theme === "light" ? "dark" : "light";
-              document.documentElement.dataset.theme = next;
-              try {
-                localStorage.setItem(THEME_KEY, next);
-              } catch (_) {}
-              event.currentTarget.replaceChildren(icon(next === "light" ? "moon" : "sun"));
-            },
-          },
-          icon(document.documentElement.dataset.theme === "light" ? "moon" : "sun"),
-        ),
-        h(
-          "button",
-          {
-            class: "btn ghost icon-only",
-            "aria-label": "Sign out",
-            onclick: async () => {
-              await api.post("/portal/api/logout").catch(() => {});
-              location.reload();
-            },
-          },
-          icon("logout"),
-        ),
-      ),
-      h("div", { class: "portal-nav" }, nav),
-      content,
-    ),
-  );
-
-  start(async () => {
-    const route = current();
-    if (!route.view) {
-      navigate("/", { replace: true });
-      return;
-    }
-
-    for (const link of nav.children) {
-      const active = link.dataset.route === route.path;
-      if (active) link.setAttribute("aria-current", "page");
-      else link.removeAttribute("aria-current");
-    }
-
-    const token = ++renderToken;
-    content.replaceChildren(h("section", { class: "card" }, skeleton(4)));
-
-    try {
-      const node = await route.view.render({ ...route });
-      if (token === renderToken) content.replaceChildren(node);
-    } catch (error) {
-      if (token !== renderToken || error.status === 401) return;
-      content.replaceChildren(
-        h("section", { class: "card" },
-          h("div", { class: "empty" },
-            h("div", { class: "title", text: "Couldn't load this" }),
-            h("div", { class: "small muted", text: error.message }))),
-      );
-    }
+  shell = createShell(session);
+  stage = createStage({
+    host: shell.content,
+    frame: shell.root,
+    setHeader: shell.setHeader,
+    onRoute: (route) => shell.setActive(route.path),
   });
+  app.replaceChildren(shell.root);
+  start(stage);
 }
 
-events.addEventListener("unauthorized", () => {
-  if (!signedIn) return;
-  toast("Session expired — sign in again", "critical");
-  showLogin();
-});
+/** The frame every screen sits in: who and where, and the tabs. */
+function createShell({ user, server }) {
+  const name = fmt.userName(user);
+  const address = server.publicUrl.replace(/^https?:\/\//, "");
+  /* The tabs already say it to anyone who can see them. */
+  const title = h("h1", { class: "sr" });
+  const content = h("main", { class: "page", tabindex: "-1" });
+  const links = NAV.map((item) => ({ ...item, node: h("a", { href: `#${item.route}`, text: item.label }) }));
 
-export { fmt };
+  const header = h(
+    "header",
+    { class: "top" },
+    title,
+    h(
+      "div",
+      { class: "top-in" },
+      h(
+        "a",
+        { class: "brand", href: "#/" },
+        mark(),
+        twoLines(TITLE, h("span", { class: "mono", text: address }), { title: server.publicUrl }),
+      ),
+      /* The homepage: its button sets Hydra up to use this server. */
+      h(
+        "a",
+        { class: "btn quiet connect", href: "/", title: "Set up Hydra on another computer to use this server" },
+        icon("link-2"),
+        h("span", { text: "Connect a launcher" }),
+      ),
+      h("div", { class: "me", title: name }, avatar(user), h("span", { class: "cut", text: name })),
+      themeButton(),
+      iconButton("log-out", "Sign out", { onclick: (event) => act(event.currentTarget, signOut) }),
+    ),
+    h("nav", { class: "tabs", "aria-label": "Your saves" }, ...links.map((link) => link.node)),
+  );
+
+  return {
+    root: h("div", { class: "portal" }, header, content),
+    content,
+
+    setHeader({ title: screen }) {
+      title.textContent = screen;
+      document.title = screen === "Overview" ? TITLE : `${screen}, ${TITLE}`;
+    },
+
+    setActive(path) {
+      for (const { route, within, node } of links) {
+        if (path === route || (within && path.startsWith(within))) node.setAttribute("aria-current", "page");
+        else node.removeAttribute("aria-current");
+      }
+    },
+  };
+}
+
+/* A fresh browser is expected to get a 401, and so is a wrong password; only a
+   session that ends in the middle of something needs explaining. */
+events.addEventListener("unauthorized", () => {
+  if (shell) showLogin("Your session ended. Sign in again to carry on.");
+});
 
 boot();
