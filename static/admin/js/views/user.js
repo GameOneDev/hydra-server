@@ -817,9 +817,10 @@ function deleteSection(ctx, path) {
         done: (result) => `User deleted, ${fmt.bytes(result.freedBytes)} freed`,
       });
       if (!ok) return;
+      /* Whoever has gone on to another screen stays there, and that screen may
+         still show the user. */
+      if (!ctx.here) return ctx.refresh();
       ctx.refreshChrome();
-      /* Whoever has gone on to another screen stays there. */
-      if (!ctx.here) return;
       ctx.guard(() => false);
       /* Back must not lead to an account that is gone. */
       navigate("/users", { replace: true });

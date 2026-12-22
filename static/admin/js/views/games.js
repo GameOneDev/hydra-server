@@ -84,7 +84,7 @@ export default {
 
         fill(summary, page.total ? describeAll(page) : null);
         table.update({
-          rows: page.rows.map((row) => ({ ...row, share: stored ? row.bytes / stored : 0 })),
+          rows: page.rows.map((row) => ({ ...row, sort, share: stored ? row.bytes / stored : 0 })),
           sort,
           dir,
           page,
@@ -123,14 +123,19 @@ const COLUMNS = [
     drop: 6,
     render: (row) => meter(row.share, { label: `${fmt.percent(row.share, 1)} of what all games take` }),
   },
-  { key: "storage", label: "Storage", sortable: true, num: true, width: 104, render: storedAndPlayed },
+  { key: "storage", label: "Storage", sortable: true, num: true, width: 104, render: storedAndMore },
   { key: "playtime", label: "Playtime", sortable: true, num: true, width: 108, drop: 1, render: played },
   { key: "updated", label: "Last activity", sortable: true, width: 124, drop: 2, render: (row) => agoAndDay(row.lastAt) },
 ];
 
-/** What it takes, and how long it was played where that has no column. */
-function storedAndPlayed(row) {
-  return twoLines(fmt.bytes(row.bytes), row.playtimeSeconds ? fold("playtime", `${fmt.duration(row.playtimeSeconds)} played`) : null);
+/** What it takes, and below that what has no column: the value the rows are
+ *  sorted by, or how long it was played. */
+function storedAndMore(row) {
+  const more = {
+    players: () => fold("players", fmt.plural(row.players, "player")),
+    updated: () => fold("updated", ago(row.lastAt)),
+  }[row.sort];
+  return twoLines(fmt.bytes(row.bytes), more?.() ?? (row.playtimeSeconds ? fold("playtime", `${fmt.duration(row.playtimeSeconds)} played`) : null));
 }
 
 /** In place of the store ID, which is already standing in for the name. */
@@ -298,7 +303,7 @@ function activeThisWeek(detail) {
 
 const PLAYER_COLUMNS = [
   { key: "user", label: "User", min: 176, render: (row) => userCell(row.user) },
-  { key: "storage", label: "Storage", num: true, width: 104, render: storedAndPlayed },
+  { key: "storage", label: "Storage", num: true, width: 104, render: storedAndMore },
   { key: "cloud", label: "Cloud saves", num: true, width: 112, drop: 3, render: (row) => fmt.number(row.cloudSaves) },
   { key: "backups", label: "Backups", num: true, width: 96, drop: 4, render: (row) => fmt.number(row.backups) },
   { key: "playtime", label: "Playtime", num: true, width: 104, drop: 1, render: played },

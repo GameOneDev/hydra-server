@@ -132,7 +132,8 @@ export function savesTable(ctx, { showUser = true, showGame = true } = {}) {
         key: "game",
         label: showGame ? "Game" : "Save",
         sortable: showGame,
-        min: 208,
+        /* Room for the owner and the device next to the cover. */
+        min: showUser ? 244 : 208,
         tight: 116,
         render: (row) => {
           /* The device goes first, so with a name there is one before it. */
@@ -140,7 +141,7 @@ export function savesTable(ctx, { showUser = true, showGame = true } = {}) {
           const from = [row.hostname, row.detail].filter(Boolean).join(", ");
           const more = h(
             "span",
-            { class: "cut" },
+            { class: "cut", title: [from, showUser ? name : null].filter(Boolean).join(", ") },
             from ? fold("device", from) : null,
             showUser ? fold("user", from ? `, ${name}` : name) : null,
           );
@@ -241,10 +242,14 @@ async function remove(row, ctx, control) {
   });
   if (!sure) return;
 
-  const { ok } = await act(control, () => api.del(pathOf(row)), {
+  /* An upload can finish between the list and the click. The server is told
+     what the question was about, so it doesn't delete anything else. */
+  const path = row.state === "pending" ? `${pathOf(row)}?state=pending` : pathOf(row);
+  const { ok, error } = await act(control, () => api.del(path), {
     done: (result) => `Deleted, ${fmt.bytes(result?.freedBytes ?? row.sizeBytes)} freed`,
   });
-  if (ok) ctx.refresh();
+  /* Gone or finished in the meantime: the row is out of date. */
+  if (ok || [404, 409].includes(error?.status)) ctx.refresh();
 }
 
 /** The files of a cloud save, under its row. */
@@ -273,7 +278,7 @@ async function fileList(row) {
         width: 156,
         tight: 108,
         render: (file) =>
-          file.stored ? fmt.bytes(file.sizeBytes) : trouble("Missing", "bad", { title: "The server has no data for this file, so it can’t be restored" }),
+          file.stored ? twoLines(fmt.bytes(file.sizeBytes), fold("modified", ago(file.lastModifiedAt))) : trouble("Missing", "bad", { title: "The server has no data for this file, so it can’t be restored" }),
       },
       { key: "modified", label: "Modified", width: 176, drop: 1, render: (file) => h("span", { class: "dim", text: fmt.dateTime(file.lastModifiedAt) }) },
       { key: "hash", label: "Hash", width: 120, drop: 2, render: (file) => h("span", { class: "mono faint", title: file.hash, text: fmt.shortHash(file.hash) }) },
@@ -284,7 +289,7 @@ async function fileList(row) {
         width: 40,
         render: (file) =>
           file.stored
-            ? iconButton("download", "Download this file", { small: true, onclick: () => download(`${pathOf(row)}/files/${file.hash}/download`) })
+            ? iconButton("download", "Download this file", { small: true, onclick: () => download(`${pathOf(row)}/files/${file.hash}/download?path=${encodeURIComponent(file.relativePath)}`) })
             : null,
       },
     ],

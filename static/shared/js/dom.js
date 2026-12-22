@@ -54,6 +54,22 @@ function append(node, children) {
   }
 }
 
+/* What takes its size from the room it has can't have one before it is in the
+   page. A ResizeObserver tells it a frame later, and by then the page has been
+   scrolled to a place that depended on it. */
+const unmeasured = new Set();
+
+/** `measure` runs once the screen that is being built is in the page. */
+export function whenPlaced(measure) {
+  unmeasured.add(measure);
+}
+
+/** The screen is in the page. */
+export function placed() {
+  for (const measure of unmeasured) measure();
+  unmeasured.clear();
+}
+
 export function frag(...children) {
   const fragment = document.createDocumentFragment();
   append(fragment, children);

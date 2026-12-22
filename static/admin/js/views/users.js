@@ -54,11 +54,20 @@ export default {
           { q: query.q, status: query.status, sort, dir, page: query.page, perPage: 25 },
           { signal },
         );
-        table.update({ rows: page.rows, sort, dir, page });
+        table.update({ rows: page.rows.map((row) => ({ ...row, sort })), sort, dir, page });
       },
     };
   },
 };
+
+/** What has no column goes below the storage: the value the rows are sorted
+ *  by, or the playtime. */
+function belowStorage(row) {
+  const played = row.playtimeSeconds ? fold("playtime", `${fmt.duration(row.playtimeSeconds)} played`) : null;
+  if (row.sort === "cloudSaves") return fold("cloudSaves", fmt.plural(row.counts.cloudSaves, "cloud save"), played);
+  if (row.sort === "backups") return fold("backups", fmt.plural(row.counts.backups, "backup"));
+  return played;
+}
 
 function columns(ctx) {
   return [
@@ -103,7 +112,7 @@ function columns(ctx) {
           row.limits?.customised
             ? h("span", { text: row.quotaBytes ? `of ${fmt.bytes(row.quotaBytes)}, own limits` : "No quota, own limits" })
             : null,
-          row.playtimeSeconds ? fold("playtime", `${fmt.duration(row.playtimeSeconds)} played`) : null,
+          belowStorage(row),
         ),
     },
     {

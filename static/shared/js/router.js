@@ -13,17 +13,33 @@
  * - Only the query changed (a sort, a page, a filter, a tab): the same screen
  *   showing something else. Nothing moves and nothing is rebuilt; the screen
  *   is told, and updates what the query is about.
+ *
+ * Every history entry carries its number and the scroll position it was left
+ * at. The number is what makes it possible to go back to the entry of a screen
+ * that turned out to stay.
  */
 
 const routes = [];
 let handlers = { onRoute: async () => {}, onQuery: async () => {}, mayLeave: () => null };
 
+/** What `onRoute` resolves to when the screen was there all along, so its
+ *  scroll position is right as it is. */
+export const KEPT = Symbol("kept");
+
 /* What the screen currently shows, so a history event can tell which of the
-   two kinds of change it is. */
-let shown = { path: null, hash: null };
+   two kinds of change it is, and the number of its history entry. */
+let shown = { path: null, hash: null, at: 0 };
+/* The number of the entry the browser is on. Another one than `shown.at` while
+   a question about unsaved edits is open. */
+let here = 0;
 let turn = 0;
+/* While this is set, the scroll position isn't the current entry's own. */
 let moving = false;
-let asking = false;
+/* The open question, and whether the way back after it is still under way. */
+let asking = null;
+let returning = false;
+
+const pathOf = (hash) => hash.replace(/^#/, "").split("?")[0] || "/";
 
 /** register("/users/:id", view): `:name` segments become params. */
 export function register(pattern, view) {
@@ -66,10 +82,11 @@ export function current() {
 export function navigate(to, { replace = false } = {}) {
   const hash = to.startsWith("#") ? to : `#${to}`;
   return leaving(hash, () => {
-    if (hash === location.hash || replace) history.replaceState({ y: 0 }, "", hash);
+    if (hash === location.hash || replace) history.replaceState({ at: here, y: 0 }, "", hash);
     else {
       remember();
-      history.pushState({ y: 0 }, "", hash);
+      here += 1;
+      history.pushState({ at: here, y: 0 }, "", hash);
     }
     return dispatch(0);
   });
@@ -77,24 +94,28 @@ export function navigate(to, { replace = false } = {}) {
 
 /**
  * Goes on with `go`, after the question about unsaved edits if there is one:
- * `handlers.mayLeave` returns null, or a promise of the answer. `stay` runs
- * when they are to be kept. Without a question `go` runs right away.
+ * `handlers.mayLeave` returns null, or a promise of the answer. Without a
+ * question `go` runs right away.
  */
-function leaving(hash, go, stay) {
+function leaving(hash, go) {
   if (asking) return Promise.resolve();
-  const samePath = hash.replace(/^#/, "").split("?")[0] === shown.path;
-  const answer = samePath ? null : handlers.mayLeave();
+  const question = new AbortController();
+  const answer = pathOf(hash) === shown.path ? null : handlers.mayLeave(pathOf(hash), question.signal);
   if (!answer) return go();
 
-  /* After Back the address is the next screen's already. The scroll position
-     of this one doesn't belong on that entry. */
-  asking = true;
-  moving = true;
+  asking = question;
   return answer.then((sure) => {
-    asking = false;
-    moving = false;
-    return sure ? go() : stay?.();
+    asking = null;
+    return sure ? go() : stay();
   });
+}
+
+/** Puts the address back after a question that was answered with staying. */
+function stay() {
+  returning = here !== shown.at;
+  if (returning) history.go(shown.at - here);
+  /* An address typed meanwhile took the place of the screen's own entry. */
+  else if (location.hash !== shown.hash) history.replaceState({ at: here, y: scrollY }, "", shown.hash);
 }
 
 /**
@@ -104,6 +125,8 @@ function leaving(hash, go, stay) {
  * no hashchange event, no scrolling. `null` and "" remove a key.
  */
 export function setQuery(patch) {
+  /* Under a question after Back the address isn't this screen's. */
+  if (here !== shown.at) return Promise.resolve();
   const { path, query } = current();
   const next = { ...query, ...patch };
   for (const [key, value] of Object.entries(next)) {
@@ -122,17 +145,20 @@ async function dispatch(y) {
   const route = current();
   const token = ++turn;
   const samePath = shown.path === route.path;
-  shown = { path: route.path, hash: location.hash };
+  shown = { path: route.path, hash: location.hash, at: here };
 
   /* Until the next screen is up, the old one's scrolling must not be written
      onto the new entry. */
   moving = y !== null;
+  let result;
   try {
-    return await (samePath ? handlers.onQuery(route) : handlers.onRoute(route));
+    result = await (samePath ? handlers.onQuery(route) : handlers.onRoute(route));
+    return result;
   } finally {
     if (token === turn) {
       moving = false;
-      if (y !== null) scrollTo(0, y);
+      if (result === KEPT) remember();
+      else if (y !== null) scrollTo(0, y);
     }
   }
 }
@@ -140,7 +166,15 @@ async function dispatch(y) {
 /* The scroll position lives on the history entry itself, so it follows the
    entry through Back, Forward and a reload of the page. */
 function remember() {
-  if (!moving) history.replaceState({ ...history.state, y: scrollY }, "");
+  if (!moving && here === shown.at) history.replaceState({ ...history.state, y: scrollY }, "");
+}
+
+/** Notes which entry the browser is on, and numbers one that is new: the first
+ *  of all, or an address typed by hand. */
+function arrive() {
+  const { at } = history.state ?? {};
+  here = at ?? (shown.path === null ? 0 : here + 1);
+  if (at === undefined) history.replaceState({ ...history.state, at: here }, "");
 }
 
 let listening = false;
@@ -154,8 +188,9 @@ let listening = false;
  */
 export function start({ onRoute, onQuery, mayLeave }) {
   handlers = { onRoute, onQuery, mayLeave };
-  shown = { path: null, hash: null };
   if (!listening) listen();
+  arrive();
+  shown = { path: null, hash: null, at: here };
   return dispatch(history.state?.y ?? 0);
 }
 
@@ -188,13 +223,23 @@ function listen() {
   /* Back, Forward and a hand-edited address. Browsers differ in which of the
      two events they send for the last one. */
   const follow = () => {
-    if (location.hash === shown.hash) return;
-    const { hash } = shown;
-    leaving(
-      location.hash || "#/",
-      () => dispatch(history.state?.y ?? 0),
-      () => history.pushState({ y: scrollY }, "", hash),
-    );
+    arrive();
+    const back = pathOf(location.hash) === shown.path;
+    if (back) returning = false;
+    if (asking && back) {
+      /* On the screen in question again: there is nothing left to ask. */
+      shown.at = here;
+      asking.abort();
+    }
+    if (location.hash === shown.hash) {
+      shown.at = here;
+      return;
+    }
+    /* Another step came in between on the way back to the screen that stays. */
+    if (returning) return stay();
+    const go = () => dispatch(history.state?.y ?? 0);
+    if (back) go();
+    else leaving(location.hash || "#/", go);
   };
   addEventListener("popstate", follow);
   addEventListener("hashchange", follow);

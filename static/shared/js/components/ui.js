@@ -699,6 +699,24 @@ export function closeOverlays({ force = false, kept = false } = {}) {
 }
 
 /**
+ * Asks what is open over the screen whether it may go, before the screen does:
+ * a drawer with unsaved edits. Returns null if there is no question, or a
+ * promise of the answer. One that may go is closed. `signal` takes the
+ * question back.
+ */
+export function askOverlays(signal) {
+  for (const { mayGo, finish, keep } of [...overlays].reverse()) {
+    const answer = keep || mayGo(signal);
+    if (!(answer instanceof Promise)) continue;
+    return answer.then((sure) => {
+      if (sure) finish();
+      return sure;
+    });
+  }
+  return null;
+}
+
+/**
  * The part every overlay shares. A native dialog, so the browser keeps the
  * focus inside, returns it afterwards, and stacks one on another.
  *
@@ -707,7 +725,7 @@ export function closeOverlays({ force = false, kept = false } = {}) {
  */
 function overlay(className, label, { mayClose, onClose, keep = false } = {}) {
   const dialog = h("dialog", { class: className, "aria-label": label });
-  let asking = false;
+  let question = null;
   let closed = false;
 
   const finish = () => {
@@ -718,14 +736,20 @@ function overlay(className, label, { mayClose, onClose, keep = false } = {}) {
     dialog.remove();
     onClose?.();
   };
+  /* True, or a promise of the answer. Asked once, however many wait for it. */
+  const mayGo = (signal) => {
+    if (question) return question;
+    const answer = mayClose ? mayClose(signal) : true;
+    if (!(answer instanceof Promise)) return answer;
+    return (question = answer.finally(() => (question = null)));
+  };
   /* Waits only if there is a question to answer: whoever opens the next screen
      looks at the focus right after this. */
   const request = () => {
-    if (asking || closed) return;
-    const answer = mayClose ? mayClose() : true;
+    if (question || closed) return;
+    const answer = mayGo();
     if (!(answer instanceof Promise)) return void (answer && finish());
-    asking = true;
-    return answer.then((sure) => sure && finish()).finally(() => (asking = false));
+    return answer.then((sure) => sure && finish());
   };
 
   dialog.addEventListener("cancel", (event) => {
@@ -748,7 +772,7 @@ function overlay(className, label, { mayClose, onClose, keep = false } = {}) {
     if (outside && isOutside(event)) request();
   });
 
-  const entry = { request, finish, keep };
+  const entry = { request, finish, keep, mayGo };
   overlays.add(entry);
   return {
     dialog,
@@ -799,9 +823,10 @@ export function openModal({ title, body, actions, onDismiss }) {
  * Yes or no. Resolves false for every way of backing out.
  *
  * `requireText` has to be typed exactly before the action unlocks, for the
- * few operations that clicking again can't undo.
+ * few operations that clicking again can't undo. `signal` takes the question
+ * back, which counts as no.
  */
-export function confirm({ title, body, confirmLabel = "Confirm", danger = false, requireText }) {
+export function confirm({ title, body, confirmLabel = "Confirm", danger = false, requireText, signal }) {
   return new Promise((resolve) => {
     const go = button(confirmLabel, { kind: danger ? "danger" : "primary" });
     go.disabled = Boolean(requireText);
@@ -824,7 +849,7 @@ export function confirm({ title, body, confirmLabel = "Confirm", danger = false,
         })
       : null;
 
-    openModal({
+    const dismiss = openModal({
       title,
       body: [
         typeof body === "string" ? h("p", { class: "wrap-any", text: body }) : body,
@@ -846,6 +871,10 @@ export function confirm({ title, body, confirmLabel = "Confirm", danger = false,
           go,
         ];
       },
+    });
+    signal?.addEventListener("abort", () => {
+      dismiss();
+      resolve(false);
     });
   });
 }

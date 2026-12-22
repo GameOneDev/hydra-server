@@ -195,7 +195,7 @@ function achievementsTable() {
     key: (row) => row.remoteGameId,
     empty: () => empty("Nothing synced yet", "Achievements sync while you play."),
     columns: [
-      { key: "game", label: "Game", min: 160, render: (row) => gameCell(row.game, { link: false, sub: "", unknown: true }) },
+      { key: "game", label: "Game", min: 200, tight: 140, render: (row) => gameCell(row.game, { link: false, sub: "", unknown: true }) },
       {
         key: "unlocked",
         label: "Unlocked",

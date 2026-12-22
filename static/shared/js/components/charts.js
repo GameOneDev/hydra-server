@@ -10,7 +10,7 @@
  *   text and strokes keep their size.
  */
 
-import { h, s } from "/assets/shared/js/dom.js";
+import { h, s, whenPlaced } from "/assets/shared/js/dom.js";
 import * as fmt from "/assets/shared/js/format.js";
 import { quotaTone } from "/assets/shared/js/components/ui.js";
 
@@ -60,6 +60,7 @@ function responsive(host, draw) {
     last = width;
     draw(width);
   };
+  whenPlaced(() => paint(false));
   new ResizeObserver(() => paint(false)).observe(host);
   return () => paint(true);
 }

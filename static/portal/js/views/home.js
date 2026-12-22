@@ -6,7 +6,7 @@ import { api } from "/assets/shared/js/api.js";
 import { deviceList, empty, facts, meter, notice, quotaTone, section, storageShares, trouble } from "/assets/shared/js/components/ui.js";
 import { playtime, treemap, zoomBand } from "/assets/shared/js/components/charts.js";
 import { eventFeed } from "/assets/shared/js/components/events.js";
-import { bySize } from "/assets/portal/js/views/saves.js";
+import { bySize, inUse } from "/assets/portal/js/views/saves.js";
 
 export default {
   title: "Overview",
@@ -82,7 +82,7 @@ export default {
           items.length
             ? null
             : saves.length
-              ? empty(...NO_GAMES[saves.some((save) => save.game?.objectId) ? "older" : "none"], h("a", { class: "btn small", href: "#/saves", text: "Your saves" }))
+              ? empty(...NO_GAMES[saves.some(inUse) ? "none" : "older"], h("a", { class: "btn small", href: "#/saves", text: "Your saves" }))
               : empty("No saves here yet", "Turn on cloud saves in the launcher and they’ll appear here."),
         );
 
@@ -148,7 +148,7 @@ function fullNotice() {
 /* Why there are saves and still no game to draw. */
 const NO_GAMES = {
   older: ["No save in use", "Only older versions and unfinished uploads are here."],
-  none: ["No game to show", "None of your saves here belongs to a single game."],
+  none: ["No game to show", "None of the saves in use here belongs to a single game."],
 };
 
 /** What the treemap shows: the games, and next to them everything else. That is

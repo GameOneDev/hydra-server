@@ -243,6 +243,10 @@ main :is(a, button, input, select, textarea, [tabindex]) {
 .portal main :is(a, button, input, select, textarea, [tabindex]) {
   scroll-margin-top: 124px;
 }
+/* The browser scrolls to a list it opens. One that can be clicked is in view. */
+main select:active:active {
+  scroll-margin-top: 0;
+}
 ::selection {
   background: var(--accent-dim);
 }
@@ -344,6 +348,10 @@ main :is(a, button, input, select, textarea, [tabindex]) {
   font-size: 15px;
   font-weight: 500;
 }
+/* It starts at the edge of the window, so its ring goes inside. */
+.side .brand:focus-visible {
+  outline-offset: -2px;
+}
 .mark {
   display: block;
   flex: none;
@@ -404,6 +412,8 @@ main :is(a, button, input, select, textarea, [tabindex]) {
 }
 .server-info a {
   margin-top: 10px;
+  /* Room for its focus ring when the sidebar scrolls. */
+  scroll-margin-bottom: 8px;
   display: flex;
   align-items: center;
   gap: 8px;

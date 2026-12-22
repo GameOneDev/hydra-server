@@ -5,12 +5,13 @@
 - Serve a homepage at `/`. Its *Add to Hydra* button (`hydralauncher://self-hosted?url=…`) opens the launcher's self-hosted settings with this server's public URL filled in and tested; the player still presses Save. It also shows the address to copy, and links the portal and admin panel. The admin sidebar and the portal link back to it.
 - Redesign the admin panel, the user portal and the homepage as one product: a calm neutral look in light and dark, game artwork where games are the subject, readable tables, and layouts that work on a phone.
 - Fix the panel and the portal rebuilding the whole page, and jumping to the top, whenever something was sorted, filtered, opened, saved or reloaded. Updates happen in place and keep the scroll position, the focus, open rows, typed text and unsaved edits; Back returns to where you were.
-- Ask before leaving *Settings* or a user's page with unsaved limits.
+- Ask before leaving *Settings*, a user's page, a webhook or a task with unsaved changes, also when signing out.
 - Name downloads from the panel and the portal after what is in them, like `Hades (Before the boss).tar`. They were saved under a long random token.
 - Open the portal's sign-in screen, with the reason, when a portal link has expired. It ended on a bare error.
 - Find users by their handle in *Saves* and *History*; the search only knew display names.
 - Say in words what starts a task ("when an event about cloud saves is recorded") and what was deleted from an account. History showed internal names.
-- Warn a player who deletes the last copy of a save, and stop promising that a newer one stays when there is none.
+- Warn a player who deletes the last cloud save of a game, and stop promising that a newer one stays when there is none.
+- Keep an upload that finished after the list was loaded when it is deleted as an unfinished one, in the panel and the portal, and read the list again.
 - Sort table columns from the keyboard, keep the *Columns* menu open while choosing, and report every failed action (a failed *Block* said nothing before).
 - The panel's sign-in says when the password is wrong instead of "Session expired".
 - Alerts on the Overview are ordered by severity and link to the task or screen that fixes them; a failed scheduled task opens its own log.

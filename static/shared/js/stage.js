@@ -14,9 +14,9 @@
  * half-typed input. A view that rebuilt itself here would lose all four.
  */
 
-import { h } from "/assets/shared/js/dom.js";
-import { navigate, setQuery } from "/assets/shared/js/router.js";
-import { closeOverlays, confirm, toast } from "/assets/shared/js/components/ui.js";
+import { h, placed } from "/assets/shared/js/dom.js";
+import { KEPT, navigate, setQuery } from "/assets/shared/js/router.js";
+import { askOverlays, closeOverlays, confirm, toast } from "/assets/shared/js/components/ui.js";
 import { hideTip } from "/assets/shared/js/components/charts.js";
 
 /* A request faster than this shows no sign of loading: a flicker says less
@@ -65,6 +65,7 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
     scene.header();
     scene.node.classList.add("enter");
     host.replaceChildren(scene.node);
+    placed();
     /* Whatever had the focus is gone. Start the next Tab from the screen, not
        from the top of the document. */
     if (!document.activeElement || document.activeElement === document.body) {
@@ -80,6 +81,7 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
     /* The link to what is already here, clicked again: read it again. */
     const same = JSON.stringify(route.query) === JSON.stringify(live.route.query);
     live.route = route;
+    live.agreed = false;
     return live.reload(same ? "refresh" : "query");
   }
 
@@ -101,23 +103,34 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
        everything it has. */
     next.abandon();
     next = null;
-    live.agreed = false;
     delete frame.dataset.busy;
     hideTip();
     onRoute?.(route);
-    return update(route);
+    update(route);
+    return KEPT;
   }
 
-  /** The question to answer before the current screen can go, or null. */
-  function mayLeave() {
+  /**
+   * The question to answer before the current screen can go, or null: that of a
+   * drawer with unsaved edits, then the screen's own. `path` is where to, and
+   * `signal` takes the question back.
+   */
+  function mayLeave(path, signal) {
     const scene = live;
-    if (!scene?.dirty() || scene.agreed) return null;
-    return confirm({
-      title: "Discard your changes?",
-      body: "What you changed on this screen isn’t saved yet.",
-      confirmLabel: "Discard",
-      danger: true,
-    }).then((sure) => (scene.agreed = sure));
+    if (!scene || scene.agreed || scene.path === path) return null;
+    const ask = () =>
+      scene.dirty()
+        ? confirm({
+            title: "Discard your changes?",
+            body: "What you changed on this screen isn’t saved yet.",
+            confirmLabel: "Discard",
+            danger: true,
+            signal,
+          })
+        : null;
+    const drawer = askOverlays(signal);
+    const answer = drawer ? drawer.then((sure) => sure && (ask() ?? true)) : ask();
+    return answer && answer.then((sure) => (scene.agreed = sure));
   }
 
   /* The same for closing the tab, where the browser asks. */

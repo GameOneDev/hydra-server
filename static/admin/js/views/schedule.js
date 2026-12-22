@@ -513,13 +513,14 @@ function taskDrawer(task, vocabulary, { run, power, onSaved, onClose }) {
       section({ title: "What starts it" }, lead, form),
       log.node,
     ),
-    beforeClose: () =>
+    beforeClose: (signal) =>
       !editor.dirty ||
       confirm({
         title: "Leave without saving?",
         body: `What starts “${task.title}” was changed but not saved. Closing this throws the changes away.`,
         confirmLabel: "Discard changes",
         danger: true,
+        signal,
       }),
     onClose: () => {
       removeEventListener("beforeunload", warnOnUnload);

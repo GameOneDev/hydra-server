@@ -8,7 +8,7 @@
  * the focus has a reason to move.
  */
 
-import { h, icon } from "/assets/shared/js/dom.js";
+import { h, icon, whenPlaced } from "/assets/shared/js/dom.js";
 import * as fmt from "/assets/shared/js/format.js";
 import { button, empty as emptyState } from "./ui.js";
 
@@ -365,6 +365,7 @@ export function createTable(config) {
     order?.offer(all().filter((column) => column.sortable), hidden);
   }
 
+  whenPlaced(measure);
   new ResizeObserver(measure).observe(wrap);
 
   // ---- the outside

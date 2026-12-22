@@ -372,7 +372,7 @@ function openEditor(ctx, seen, webhook) {
   const close = openDrawer({
     title: webhook ? nameOf(webhook) : "Add webhook",
     subtitle: webhook ? `Webhook, added ${fmt.date(webhook.createdAt)}` : "It is on as soon as you add it",
-    beforeClose: () =>
+    beforeClose: (signal) =>
       saved ||
       !dirty() ||
       confirm({
@@ -380,6 +380,7 @@ function openEditor(ctx, seen, webhook) {
         body: webhook ? `What you changed for ${nameOf(webhook)} isn’t saved yet.` : "This webhook isn’t added yet.",
         confirmLabel: "Discard",
         danger: true,
+        signal,
       }),
     body: h(
       "form",
@@ -435,7 +436,7 @@ function health(webhook, gaveUp) {
     "div",
     { style: { marginBottom: "24px" } },
     facts([
-      ["Last delivery", webhook.lastDeliveryAt ? h("span", {}, ago(webhook.lastDeliveryAt), `, ${why ? why.charAt(0).toLowerCase() + why.slice(1) : `HTTP ${webhook.lastStatus}`}`) : ago(null)],
+      ["Last delivery", webhook.lastDeliveryAt ? h("span", {}, ago(webhook.lastDeliveryAt), `, ${why ? fmt.inSentence(why) : `HTTP ${webhook.lastStatus}`}`) : ago(null)],
       ["Delivered", `${fmt.number(webhook.deliveredCount)} so far`],
       webhook.failureCount ? ["Failures", gaveUp ? trouble(h("span", { style: { whiteSpace: "normal" }, text: `${fmt.number(webhook.failureCount)} in a row, so it switched itself off` }), "bad") : trouble(`${fmt.number(webhook.failureCount)} in a row`)] : null,
     ]),

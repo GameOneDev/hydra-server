@@ -13,7 +13,7 @@ import * as fmt from "/assets/shared/js/format.js";
 import { register, start } from "/assets/shared/js/router.js";
 import { createStage } from "/assets/shared/js/stage.js";
 import { themeButton } from "/assets/shared/js/theme.js";
-import { act, avatar, iconButton, twoLines } from "/assets/shared/js/components/ui.js";
+import { act, avatar, iconButton, toast, twoLines } from "/assets/shared/js/components/ui.js";
 
 import { login, unavailable } from "/assets/portal/js/views/login.js";
 import home from "/assets/portal/js/views/home.js";
@@ -42,15 +42,22 @@ const DEAD_LINK = {
   expired: "This link has expired. Ask for a new one, or sign in here.",
   unavailable: "This account can’t sign in here right now. Ask whoever runs this server.",
 };
+/* The same for someone who is signed in already, maybe as another user. */
+const DEAD_LINK_INSIDE = {
+  expired: "That link has expired",
+  unavailable: "The account of that link can’t sign in right now",
+};
 
 async function boot() {
-  const problem = DEAD_LINK[new URLSearchParams(location.search).get("link")] ?? "";
+  const reason = new URLSearchParams(location.search).get("link");
   if (location.search) history.replaceState(history.state, "", location.pathname + location.hash);
   try {
-    showApp(await api.get("/portal/api/session"));
+    const session = await api.get("/portal/api/session");
+    showApp(session);
+    if (DEAD_LINK_INSIDE[reason]) toast(`${DEAD_LINK_INSIDE[reason]}. You are still signed in as ${fmt.userName(session.user)}.`, "bad");
   } catch (error) {
     if (error.status === 403) showUnavailable(error.message);
-    else showLogin(error.status === 401 ? problem : error.message);
+    else showLogin(error.status === 401 ? DEAD_LINK[reason] : error.message);
   } finally {
     app.removeAttribute("aria-busy");
   }

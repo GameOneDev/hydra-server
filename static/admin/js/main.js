@@ -75,6 +75,7 @@ function showApp() {
       return stage.refresh();
     },
     onSignOut: async () => {
+      if ((await stage.mayLeave()) === false) return;
       await api.post("/admin/api/logout");
       showLogin();
     },

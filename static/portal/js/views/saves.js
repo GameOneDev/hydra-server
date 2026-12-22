@@ -143,11 +143,11 @@ const isOlder = (save) => save.kind === "cloud" && save.state === "superseded";
 /* What a size can be counted for. An upload that never finished takes nothing
    worth showing, and an older cloud save shares most of its files with the one
    in use: added up, they would come to more than is stored. */
-const counts = (save) => save.state !== "pending" && !isOlder(save);
+export const inUse = (save) => save.state !== "pending" && !isOlder(save);
 
 /** "2.87 GB in 22 cloud saves and 14 backups, plus 3 older versions" */
 function describeAll(saves) {
-  const kept = saves.filter(counts);
+  const kept = saves.filter(inUse);
   const kinds = [
     ["cloud", "cloud save"],
     ["legacy", "backup"],
@@ -168,7 +168,7 @@ function describeAll(saves) {
 export function bySize(saves) {
   const games = new Map();
   for (const save of saves) {
-    if (!counts(save) || !save.game?.objectId) continue;
+    if (!inUse(save) || !save.game?.objectId) continue;
     const path = fmt.gamePath(save.game);
     const entry = games.get(path) ?? { game: save.game, bytes: 0 };
     entry.bytes += save.sizeBytes;
@@ -195,7 +195,7 @@ function savesTable(ctx, { showGame = true, empty: nothing }) {
         min: 208,
         tight: 140,
         render: (row) => {
-          const from = [row.hostname, row.detail].filter(Boolean).join(", ");
+          const from = [row.hostname, row.detail || fmt.platform(row.platform)].filter(Boolean).join(", ");
           const more = from ? fold("device", from) : null;
           return showGame
             ? gameCell(row.game, { link: false, sub: describe(row), more, fallback: row.kind === "emulation" ? "memory-stick" : undefined })
@@ -268,7 +268,7 @@ function warning(row, known) {
   if (row.state === "superseded") {
     const others = known.filter((save) => save.kind === row.kind && save.id !== row.id && save.state !== "pending" && sameGame(save, row));
     if (!row.game?.objectId) return `This is an older version of ${name}, ${size}. You can no longer go back to it.`;
-    if (!others.length) return `This is the last copy of your ${name} save on this server, ${size}. This can’t be undone.`;
+    if (!others.length) return `This is the last cloud save for ${name} on this server, ${size}. This can’t be undone.`;
     return others.some((save) => save.state !== "superseded")
       ? `This is an older version of your ${name} save, ${size}. The save in use stays, but you can no longer go back to this one.`
       : `This is an older version of your ${name} save, ${size}. No save in use is left here, only other older versions, and you can no longer go back to this one.`;
@@ -290,11 +290,15 @@ async function remove(row, ctx, control, known) {
   });
   if (!sure) return;
 
-  const { ok } = await act(control, () => api.del(pathOf(row)), {
+  /* An upload can finish between the list and the click. The server is told
+     what the question was about, so it doesn't delete anything else. */
+  const path = row.state === "pending" ? `${pathOf(row)}?state=pending` : pathOf(row);
+  const { ok, error } = await act(control, () => api.del(path), {
     /* Files another save still uses stay, so it can be nothing. */
     done: ({ freedBytes }) => (freedBytes > 0 ? `Deleted, ${fmt.bytes(freedBytes)} freed` : "Deleted"),
   });
-  if (ok) ctx.refresh();
+  /* Gone or finished in the meantime: the row is out of date. */
+  if (ok || [404, 409].includes(error?.status)) ctx.refresh();
 }
 
 /** The files of a cloud save, under its row, each to download on its own. */
@@ -326,7 +330,7 @@ async function fileList(row) {
         width: 124,
         render: (file) =>
           file.stored
-            ? fmt.bytes(file.sizeBytes)
+            ? twoLines(fmt.bytes(file.sizeBytes), fold("modified", ago(file.lastModifiedAt)))
             : trouble("Missing", "bad", { title: "The server has no data for this file, so it can’t be restored" }),
       },
       { key: "modified", label: "Modified", width: 184, drop: 1, render: (file) => h("span", { class: "dim", text: fmt.dateTime(file.lastModifiedAt) }) },
@@ -339,7 +343,7 @@ async function fileList(row) {
           file.stored
             ? iconButton("download", "Download this file", {
                 small: true,
-                onclick: () => download(`${pathOf(row)}/files/${encodeURIComponent(file.hash)}/download`),
+                onclick: () => download(`${pathOf(row)}/files/${encodeURIComponent(file.hash)}/download?path=${encodeURIComponent(file.relativePath)}`),
               })
             : null,
       },
