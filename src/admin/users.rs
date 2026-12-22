@@ -596,7 +596,7 @@ async fn purge(
         &state,
         Event::admin(
             "admin.user.purged",
-            format!("Purged {} for a user", purged.join(", ")),
+            format!("Deleted {} of a user", purged_names(&purged)),
         )
         .about(&id)
         .detail(json!({ "categories": purged }))
@@ -611,6 +611,26 @@ async fn purge(
         "freedBytes": before - after,
         "usedBytes": after,
     })))
+}
+
+/// The purge categories in words, as the panel's dialog calls them. The detail
+/// keeps the keys.
+fn purged_names(categories: &[&str]) -> String {
+    let names: Vec<&str> = categories
+        .iter()
+        .map(|category| match *category {
+            "cloudSaves" => "cloud saves",
+            "backups" => "save backups",
+            "emulationSaves" => "emulation saves",
+            "artwork" => "custom images",
+            "hdScreenshots" => "HD screenshots",
+            "playtime" => "playtime history",
+            "downloadSources" => "download sources",
+            "shares" => "backup shares",
+            other => other,
+        })
+        .collect();
+    crate::events::listed(&names, "and")
 }
 
 async fn purge_cloud_saves(state: &AppState, user_id: &str) -> ApiResult<()> {
@@ -859,5 +879,42 @@ mod tests {
         .expect("the library");
 
         assert_eq!(data["souvenirs"][0]["reports"], 1);
+    }
+
+    /// The sentence is for people, the detail for whoever filters by it.
+    #[tokio::test]
+    async fn a_purge_is_recorded_in_plain_words() {
+        let server = TestServer::start().await;
+
+        for (categories, expected) in [
+            (
+                json!(["emulationSaves", "hdScreenshots"]),
+                "Deleted emulation saves and HD screenshots of a user",
+            ),
+            (json!(["artwork"]), "Deleted custom images of a user"),
+            (
+                json!(["cloudSaves", "backups", "playtime"]),
+                "Deleted cloud saves, save backups and playtime history of a user",
+            ),
+        ] {
+            let Json(answer) = purge(
+                State(server.state.clone()),
+                AdminSession { expires_at: 0 },
+                Path("alice".into()),
+                Json(serde_json::from_value(json!({ "categories": categories })).unwrap()),
+            )
+            .await
+            .expect("the purge");
+            assert_eq!(answer["purged"], categories);
+
+            let summary: String = server
+                .scalar("SELECT summary FROM events ORDER BY id DESC LIMIT 1")
+                .await;
+            let detail: String = server
+                .scalar("SELECT detail FROM events ORDER BY id DESC LIMIT 1")
+                .await;
+            assert_eq!(summary, expected);
+            assert_eq!(detail, json!({ "categories": categories }).to_string());
+        }
     }
 }

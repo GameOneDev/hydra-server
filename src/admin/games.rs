@@ -209,6 +209,19 @@ async fn detail(
     .fetch_all(&state.pool)
     .await?;
 
+    /* What the Saves screen calls an older version. A count and no size: older
+    versions of a cloud save share files, so their sizes don't add up. */
+    let older_versions: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM cloud_save_snapshots
+                  WHERE shop = ?1 AND object_id = ?2 AND status = 'superseded')
+              + (SELECT COUNT(*) FROM emulation_saves
+                  WHERE shop = ?1 AND object_id = ?2 AND superseded_at IS NOT NULL)",
+    )
+    .bind(&shop)
+    .bind(&object_id)
+    .fetch_one(&state.pool)
+    .await?;
+
     let playtime = sqlx::query(
         "SELECT COALESCE(SUM(seconds), 0) AS seconds, COUNT(DISTINCT day) AS days,
                 MIN(day) AS first_day, MAX(day) AS last_day
@@ -248,6 +261,7 @@ async fn detail(
             "bytes": row.get::<i64, _>("bytes"),
             "items": row.get::<i64, _>("items"),
         })).collect::<Vec<_>>(),
+        "olderVersions": older_versions,
         "playtime": {
             "seconds": playtime.get::<i64, _>("seconds"),
             "days": playtime.get::<i64, _>("days"),
@@ -434,5 +448,47 @@ mod tests {
 
         assert_eq!(answer["resolved"], false);
         assert_eq!(answer["name"], "Known Game");
+    }
+
+    /// Older versions are left out of the bytes and of the saves in use, so
+    /// without a count of their own a game that has only those looks empty.
+    #[tokio::test]
+    async fn a_game_counts_its_older_versions() {
+        let server = TestServer::start().await;
+        a_game(&server, "7", Some("A Game")).await;
+        server
+            .execute(
+                "INSERT INTO cloud_save_snapshots
+                    (id, user_id, shop, object_id, version, status, aggregate_hash,
+                     total_size_in_bytes, created_at, updated_at)
+                 VALUES ('old', 'alice', 'steam', '7', 1, 'superseded', 'h', 900, '2026', '2026'),
+                        ('unfinished', 'alice', 'steam', '7', 2, 'pending', 'h', 900, '2026', '2026'),
+                        ('elsewhere', 'alice', 'steam', '8', 1, 'superseded', 'h', 900, '2026', '2026')",
+            )
+            .await;
+        server
+            .execute(
+                "INSERT INTO emulation_saves
+                    (id, user_id, platform, emulator, save_identity, artifact_length_in_bytes,
+                     shop, object_id, is_uploaded, superseded_at, created_at, updated_at)
+                 VALUES ('was', 'alice', 'ps2', 'pcsx2', 'S', 50, 'steam', '7', 1, '2026', '2026', '2026'),
+                        ('is', 'alice', 'ps2', 'pcsx2', 'S', 70, 'steam', '7', 1, NULL, '2026', '2026')",
+            )
+            .await;
+
+        let Json(data) = detail(
+            State(server.state.clone()),
+            AdminSession { expires_at: 0 },
+            Path(("steam".into(), "7".into())),
+        )
+        .await
+        .expect("the game");
+
+        assert_eq!(data["olderVersions"], 2);
+        assert_eq!(data["players"][0]["cloudSaves"], 0);
+        assert_eq!(
+            data["storage"],
+            json!([{ "key": "emulationSaves", "bytes": 120, "items": 2 }])
+        );
     }
 }

@@ -8,7 +8,7 @@ use super::PortalSession;
 use crate::error::{ApiError, ApiResult};
 use crate::events::Event;
 use crate::state::AppState;
-use crate::{cloud_saves, storage};
+use crate::{cloud_saves, downloads, storage};
 use axum::extract::{Path, Query, State};
 use axum::response::Redirect;
 use axum::routing::{delete, get};
@@ -203,7 +203,7 @@ async fn saves(
 /// sources.
 async fn library(State(state): State<AppState>, portal: PortalSession) -> ApiResult<Json<Value>> {
     let achievements = sqlx::query(
-        "SELECT ga.shop, ga.object_id, ga.updated_at,
+        "SELECT ga.remote_game_id, ga.shop, ga.object_id, ga.updated_at,
                 json_array_length(ga.achievements) AS total,
                 (SELECT COUNT(*) FROM json_each(ga.achievements) entry
                   WHERE json_extract(entry.value, '$.unlockTime') IS NOT NULL
@@ -292,6 +292,7 @@ async fn library(State(state): State<AppState>, portal: PortalSession) -> ApiRes
 
     Ok(Json(json!({
         "achievements": achievements.iter().map(|row| json!({
+            "remoteGameId": row.get::<String, _>("remote_game_id"),
             "game": crate::admin::game_ref(row),
             "total": row.get::<i64, _>("total"),
             "unlocked": row.get::<i64, _>("unlocked"),
@@ -402,21 +403,7 @@ async fn download_snapshot_file(
 ) -> ApiResult<Redirect> {
     owned(&state, "cloud_save_snapshots", &id, &portal.user_id).await?;
 
-    let belongs: Option<String> = sqlx::query_scalar(
-        "SELECT hash FROM cloud_save_snapshot_files WHERE snapshot_id = ? AND hash = ? LIMIT 1",
-    )
-    .bind(&id)
-    .bind(&hash)
-    .fetch_optional(&state.pool)
-    .await?;
-    if belongs.is_none() {
-        return Err(ApiError::not_found("file not found"));
-    }
-
-    let url = storage::sign_download_url(
-        &state,
-        &storage::cloud_save_blob_key(&portal.user_id, &hash),
-    );
+    let url = downloads::snapshot_file_url(&state, &id, &hash).await?;
     Ok(Redirect::temporary(&url))
 }
 
@@ -462,10 +449,8 @@ async fn download_backup(
     Path(id): Path<String>,
 ) -> ApiResult<Redirect> {
     owned(&state, "artifacts", &id, &portal.user_id).await?;
-    Ok(Redirect::temporary(&storage::sign_download_url(
-        &state,
-        &format!("artifacts/{id}.tar"),
-    )))
+    let url = downloads::backup_url(&state, &id).await?;
+    Ok(Redirect::temporary(&url))
 }
 
 async fn delete_backup(
@@ -523,10 +508,8 @@ async fn download_emulation_save(
     Path(id): Path<String>,
 ) -> ApiResult<Redirect> {
     owned(&state, "emulation_saves", &id, &portal.user_id).await?;
-    Ok(Redirect::temporary(&storage::sign_download_url(
-        &state,
-        &format!("emulation-saves/{id}.bin"),
-    )))
+    let url = downloads::emulation_save_url(&state, &id).await?;
+    Ok(Redirect::temporary(&url))
 }
 
 async fn delete_emulation_save(
@@ -598,6 +581,51 @@ mod tests {
         let sent = data["activity"].to_string();
         for private in ["reporter\"", "their words", "203.0.113.9"] {
             assert!(!sent.contains(private), "{private} reached the player");
+        }
+    }
+
+    /// Two games without a shop have nothing else to tell them apart.
+    #[tokio::test]
+    async fn achievements_carry_the_id_the_launcher_gave_the_game() {
+        let server = TestServer::start().await;
+        server
+            .execute(
+                "INSERT INTO game_achievements (user_id, remote_game_id, achievements, updated_at)
+                 VALUES ('alice', 'r1', '[]', '2026-02'), ('alice', 'r2', '[]', '2026-01')",
+            )
+            .await;
+
+        let portal = PortalSession {
+            user_id: "alice".into(),
+        };
+        let Json(data) = library(State(server.state.clone()), portal)
+            .await
+            .expect("the library");
+
+        assert_eq!(data["achievements"][0]["remoteGameId"], "r1");
+        assert_eq!(data["achievements"][1]["remoteGameId"], "r2");
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_gets_a_download() {
+        let server = TestServer::start().await;
+        server.add_user("bob").await;
+        server
+            .execute(
+                "INSERT INTO artifacts
+                    (id, user_id, shop, object_id, artifact_length_in_bytes, is_uploaded,
+                     created_at, updated_at)
+                 VALUES ('b', 'alice', 'steam', '1', 10, 1, '2026-01-02T03:04:05Z', '2026')",
+            )
+            .await;
+
+        for (user, allowed) in [("alice", true), ("bob", false)] {
+            let portal = PortalSession {
+                user_id: user.into(),
+            };
+            let answer =
+                download_backup(State(server.state.clone()), portal, Path("b".into())).await;
+            assert_eq!(answer.is_ok(), allowed, "{user}");
         }
     }
 }

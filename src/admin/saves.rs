@@ -10,7 +10,7 @@ use super::{AdminSession, Paging};
 use crate::error::{ApiError, ApiResult};
 use crate::events::Event;
 use crate::state::AppState;
-use crate::{cloud_saves, storage};
+use crate::{cloud_saves, downloads, storage};
 use axum::extract::{Path, Query, State};
 use axum::response::Redirect;
 use axum::routing::{delete, get, post};
@@ -149,7 +149,8 @@ async fn list(
             format!(
                 "(g.name LIKE ?{i} ESCAPE '\\' OR x.object_id LIKE ?{i} ESCAPE '\\'
                   OR x.hostname LIKE ?{i} ESCAPE '\\' OR x.label LIKE ?{i} ESCAPE '\\'
-                  OR u.display_name LIKE ?{i} ESCAPE '\\')"
+                  OR u.display_name LIKE ?{i} ESCAPE '\\'
+                  OR u.username LIKE ?{i} ESCAPE '\\')"
             )
         });
     }
@@ -348,25 +349,13 @@ async fn snapshot_files(
 }
 
 /// GET /admin/api/cloud-saves/{id}/files/{hash}/download — one file out of a
-/// snapshot. The hash has to belong to the snapshot, so this can't be used to
-/// read arbitrary blobs of an arbitrary user.
+/// snapshot.
 async fn download_snapshot_file(
     State(state): State<AppState>,
     _admin: AdminSession,
     Path((id, hash)): Path<(String, String)>,
 ) -> ApiResult<Redirect> {
-    let owner: Option<String> = sqlx::query_scalar(
-        "SELECT s.user_id FROM cloud_save_snapshots s
-         JOIN cloud_save_snapshot_files f ON f.snapshot_id = s.id
-         WHERE s.id = ? AND f.hash = ? LIMIT 1",
-    )
-    .bind(&id)
-    .bind(&hash)
-    .fetch_optional(&state.pool)
-    .await?;
-    let owner = owner.ok_or_else(|| ApiError::not_found("snapshot file not found"))?;
-
-    let url = storage::sign_download_url(&state, &storage::cloud_save_blob_key(&owner, &hash));
+    let url = downloads::snapshot_file_url(&state, &id, &hash).await?;
     Ok(Redirect::temporary(&url))
 }
 
@@ -453,15 +442,7 @@ async fn download_artifact(
     _admin: AdminSession,
     Path(id): Path<String>,
 ) -> ApiResult<Redirect> {
-    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM artifacts WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(&state.pool)
-        .await?;
-    if exists.is_none() {
-        return Err(ApiError::not_found("backup not found"));
-    }
-
-    let url = storage::sign_download_url(&state, &format!("artifacts/{id}.tar"));
+    let url = downloads::backup_url(&state, &id).await?;
     Ok(Redirect::temporary(&url))
 }
 
@@ -549,14 +530,48 @@ async fn download_emulation_save(
     _admin: AdminSession,
     Path(id): Path<String>,
 ) -> ApiResult<Redirect> {
-    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM emulation_saves WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(&state.pool)
-        .await?;
-    if exists.is_none() {
-        return Err(ApiError::not_found("emulation save not found"));
-    }
-
-    let url = storage::sign_download_url(&state, &format!("emulation-saves/{id}.bin"));
+    let url = downloads::emulation_save_url(&state, &id).await?;
     Ok(Redirect::temporary(&url))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestServer;
+
+    /// The rows show the handle under the name, so the search has to find it.
+    #[tokio::test]
+    async fn the_search_finds_a_user_by_name_and_by_handle() {
+        let server = TestServer::start().await;
+        server
+            .execute("UPDATE users SET display_name = 'The Real Dave', username = 'dave_1'")
+            .await;
+        server.add_user("no-handle").await;
+        for (id, owner) in [("a", "alice"), ("b", "no-handle")] {
+            server
+                .execute(&format!(
+                    "INSERT INTO artifacts
+                        (id, user_id, shop, object_id, artifact_length_in_bytes, is_uploaded,
+                         created_at, updated_at)
+                     VALUES ('{id}', '{owner}', 'steam', '1', 10, 1, '2026', '2026')"
+                ))
+                .await;
+        }
+
+        for (q, expected) in [
+            ("dave_1", 1),
+            ("real dave", 1),
+            ("no-handle", 1),
+            ("davex1", 0),
+        ] {
+            let Json(data) = list(
+                State(server.state.clone()),
+                AdminSession { expires_at: 0 },
+                Query(serde_json::from_value(json!({ "q": q })).unwrap()),
+            )
+            .await
+            .expect("the saves");
+            assert_eq!(data["total"], expected, "{q}");
+        }
+    }
 }

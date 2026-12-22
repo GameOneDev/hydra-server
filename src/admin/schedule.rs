@@ -109,15 +109,11 @@ async fn update(
     Json(request): Json<UpdateRequest>,
 ) -> ApiResult<Json<Value>> {
     let task = schedule::update(&state, &id, request.enabled, request.triggers).await?;
-    let summary = task.summary();
+    let summary = change_summary(&task);
 
     crate::events::record(
         &state,
-        Event::admin(
-            "admin.schedule.updated",
-            format!("{} is now {summary}", task.job.title),
-        )
-        .detail(json!({
+        Event::admin("admin.schedule.updated", &summary).detail(json!({
             "task": id,
             "enabled": task.enabled,
             "triggers": task.triggers.iter().map(Trigger::json).collect::<Vec<_>>(),
@@ -128,8 +124,22 @@ async fn update(
     Ok(Json(json!({
         "ok": true,
         "task": task_json(&state, &id).await?,
-        "summary": format!("{}: {summary}.", task.job.title),
+        "summary": format!("{summary}."),
     })))
+}
+
+/// The new schedule as a sentence, for the history and the message that
+/// confirms it.
+fn change_summary(task: &schedule::Task) -> String {
+    let title = task.job.title;
+    if !task.enabled {
+        return format!("{title} is now switched off");
+    }
+    let when: Vec<String> = task.triggers.iter().map(Trigger::label).collect();
+    if when.is_empty() {
+        return format!("{title} now runs only when someone starts it");
+    }
+    format!("{title} now runs {}", crate::events::listed(&when, "and"))
 }
 
 async fn run(
@@ -164,4 +174,52 @@ async fn runs(
     Ok(Json(json!({
         "runs": schedule::runs(&state, &id, query.limit.unwrap_or(DEFAULT_RUN_LIMIT)).await?,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestServer;
+
+    #[tokio::test]
+    async fn a_schedule_change_reads_as_a_sentence() {
+        let server = TestServer::start().await;
+        let daily = json!({ "type": "every", "count": 1, "unit": "day", "atMinute": 180 });
+        let on_screenshots =
+            json!({ "type": "onEvent", "kinds": ["hd_screenshot."], "minGapMinutes": 60 });
+
+        for (request, expected) in [
+            (
+                json!({ "enabled": true, "triggers": [on_screenshots] }),
+                "Back up the database now runs when an event about HD screenshots is recorded",
+            ),
+            (
+                json!({ "triggers": [daily, { "type": "startup", "delayMinutes": 5 }] }),
+                "Back up the database now runs every day at 03:00 UTC and 5 min after the server starts",
+            ),
+            (
+                json!({ "enabled": false }),
+                "Back up the database is now switched off",
+            ),
+            (
+                json!({ "enabled": true, "triggers": [] }),
+                "Back up the database now runs only when someone starts it",
+            ),
+        ] {
+            let Json(answer) = update(
+                State(server.state.clone()),
+                AdminSession { expires_at: 0 },
+                Path(crate::jobs::BACKUP.into()),
+                Json(serde_json::from_value(request).expect("a request")),
+            )
+            .await
+            .expect("the new schedule");
+
+            assert_eq!(answer["summary"], format!("{expected}."));
+            let recorded: String = server
+                .scalar("SELECT summary FROM events ORDER BY id DESC LIMIT 1")
+                .await;
+            assert_eq!(recorded, expected);
+        }
+    }
 }

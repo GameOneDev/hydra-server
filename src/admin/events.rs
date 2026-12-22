@@ -85,7 +85,8 @@ async fn list(
             format!(
                 "(e.summary LIKE ?{i} ESCAPE '\\' OR e.kind LIKE ?{i} ESCAPE '\\'
                   OR e.actor LIKE ?{i} ESCAPE '\\' OR e.detail LIKE ?{i} ESCAPE '\\'
-                  OR u.display_name LIKE ?{i} ESCAPE '\\' OR g.name LIKE ?{i} ESCAPE '\\')"
+                  OR u.display_name LIKE ?{i} ESCAPE '\\'
+                  OR u.username LIKE ?{i} ESCAPE '\\' OR g.name LIKE ?{i} ESCAPE '\\')"
             )
         });
     }
@@ -166,4 +167,36 @@ async fn kinds(State(state): State<AppState>, _admin: AdminSession) -> ApiResult
             "count": row.get::<i64, _>("count"),
         }))
         .collect::<Vec<_>>())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::Event;
+    use crate::testing::TestServer;
+
+    #[tokio::test]
+    async fn the_search_finds_a_user_by_name_and_by_handle() {
+        let server = TestServer::start().await;
+        server
+            .execute("UPDATE users SET display_name = 'The Real Dave', username = 'dave_1'")
+            .await;
+        crate::events::record(
+            &server.state,
+            Event::sync("cloud_save.committed", "alice", "Synced a save"),
+        )
+        .await;
+        crate::events::record(&server.state, Event::system("system.started", "Started")).await;
+
+        for (q, expected) in [("dave_1", 1), ("real dave", 1), ("davex1", 0)] {
+            let Json(data) = list(
+                State(server.state.clone()),
+                AdminSession { expires_at: 0 },
+                Query(serde_json::from_value(json!({ "q": q })).unwrap()),
+            )
+            .await
+            .expect("the history");
+            assert_eq!(data["total"], expected, "{q}");
+        }
+    }
 }

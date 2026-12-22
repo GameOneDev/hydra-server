@@ -267,8 +267,14 @@ impl Trigger {
             }
             Trigger::OnEvent { kinds, .. } => match kinds.len() {
                 0 => "when anything is recorded".to_string(),
-                1 => format!("when {} happens", kinds[0]),
-                n => format!("when any of {n} event kinds happen"),
+                1..=3 => {
+                    let names: Vec<&str> = kinds.iter().map(|kind| event_name(kind)).collect();
+                    format!(
+                        "when an event about {} is recorded",
+                        crate::events::listed(&names, "or")
+                    )
+                }
+                n => format!("when an event of any of {n} kinds is recorded"),
             },
             Trigger::Condition {
                 metric,
@@ -386,6 +392,31 @@ impl Trigger {
         value["label"] = json!(self.label());
         value
     }
+}
+
+/// The names of the event families inside a sentence, as the panel's own list
+/// of them has it (static/shared/js/components/events.js).
+const EVENT_FAMILIES: &[(&str, &str)] = &[
+    ("cloud_save.", "cloud saves"),
+    ("backup.", "save backups"),
+    ("emulation_save.", "emulation saves"),
+    ("souvenir.", "souvenirs"),
+    ("hd_screenshot.", "HD screenshots"),
+    ("hidden_games.", "hidden games"),
+    ("storage.", "storage"),
+    ("user.", "users"),
+    ("auth.", "sign-ins"),
+    ("admin.", "admin actions"),
+    ("system.", "the server"),
+];
+
+/// A trigger can also wait for a single kind, which has no name of its own.
+fn event_name(kind: &str) -> &str {
+    let kind = kind.trim();
+    EVENT_FAMILIES
+        .iter()
+        .find(|(family, _)| *family == kind)
+        .map_or(kind, |(_, name)| name)
 }
 
 fn bounded_delay(minutes: i64) -> Result<(), String> {
@@ -707,7 +738,7 @@ mod tests {
                 min_gap_minutes: 60
             }
             .label(),
-            "when cloud_save. happens"
+            "when an event about cloud saves is recorded"
         );
         assert_eq!(
             Trigger::Condition {
@@ -719,6 +750,40 @@ mod tests {
             .label(),
             "when free disk space is below 5 GB"
         );
+    }
+
+    /// The label ends up in the history and in the reason of a run, where an
+    /// internal prefix means nothing to anyone.
+    #[test]
+    fn a_trigger_names_the_events_it_waits_for() {
+        let label = |kinds: &[&str]| {
+            Trigger::OnEvent {
+                kinds: kinds.iter().map(|kind| kind.to_string()).collect(),
+                min_gap_minutes: 60,
+            }
+            .label()
+        };
+
+        assert_eq!(label(&[]), "when anything is recorded");
+        assert_eq!(
+            label(&["hd_screenshot."]),
+            "when an event about HD screenshots is recorded"
+        );
+        assert_eq!(
+            label(&["backup.", "system."]),
+            "when an event about save backups or the server is recorded"
+        );
+        assert_eq!(
+            label(&["cloud_save.", "auth.", "cloud_save.committed"]),
+            "when an event about cloud saves, sign-ins or cloud_save.committed is recorded"
+        );
+        assert_eq!(
+            label(&["backup.", "user.", "auth.", "admin."]),
+            "when an event of any of 4 kinds is recorded"
+        );
+        for (family, name) in EVENT_FAMILIES {
+            assert!(!label(&[family]).contains(family), "{name}");
+        }
     }
 
     #[test]

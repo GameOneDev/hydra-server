@@ -36,6 +36,10 @@ pub struct StorageClaims {
     /// that don't match the hash it is named after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// What a browser should call the file (`get` only). The launcher's links
+    /// have none, and neither have tokens signed before this existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// Every table the per-user quota is measured against, as
@@ -484,6 +488,21 @@ pub fn sign_download_url(state: &AppState, key: &str) -> String {
     sign_url(state, "get", key, 0, DOWNLOAD_TOKEN_TTL_SECONDS)
 }
 
+/// A download link for a browser, which saves the file as `name`.
+pub fn sign_named_download_url(state: &AppState, key: &str, name: String) -> String {
+    sign_claims(
+        state,
+        &StorageClaims {
+            op: "get".to_string(),
+            key: key.to_string(),
+            max: 0,
+            exp: Utc::now().timestamp() + DOWNLOAD_TOKEN_TTL_SECONDS,
+            sha256: None,
+            name: Some(name),
+        },
+    )
+}
+
 fn sign_url(state: &AppState, op: &str, key: &str, max: u64, ttl: i64) -> String {
     sign_url_with_hash(state, op, key, max, ttl, None)
 }
@@ -496,17 +515,23 @@ fn sign_url_with_hash(
     ttl: i64,
     sha256: Option<String>,
 ) -> String {
-    let claims = StorageClaims {
-        op: op.to_string(),
-        key: key.to_string(),
-        max,
-        exp: Utc::now().timestamp() + ttl,
-        sha256,
-    };
+    sign_claims(
+        state,
+        &StorageClaims {
+            op: op.to_string(),
+            key: key.to_string(),
+            max,
+            exp: Utc::now().timestamp() + ttl,
+            sha256,
+            name: None,
+        },
+    )
+}
 
+fn sign_claims(state: &AppState, claims: &StorageClaims) -> String {
     let token = encode(
         &Header::default(),
-        &claims,
+        claims,
         &EncodingKey::from_secret(state.config.secret.as_bytes()),
     )
     .expect("failed to sign storage token");
@@ -880,14 +905,20 @@ pub async fn download(
     let stream = tokio_util::io::ReaderStream::new(file);
     state.metrics.add_downloaded(length);
 
-    let response = Response::builder()
+    let mut response = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/octet-stream")
-        .header(header::CONTENT_LENGTH, length)
-        .body(Body::from_stream(stream))
-        .map_err(|_| ApiError::internal("failed to build response"))?;
+        .header(header::CONTENT_LENGTH, length);
+    if let Some(name) = &claims.name {
+        response = response.header(
+            header::CONTENT_DISPOSITION,
+            crate::downloads::content_disposition(name),
+        );
+    }
 
-    Ok(response)
+    response
+        .body(Body::from_stream(stream))
+        .map_err(|_| ApiError::internal("failed to build response"))
 }
 
 #[cfg(test)]

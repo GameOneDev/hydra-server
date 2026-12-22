@@ -9,6 +9,7 @@ mod client_ip;
 mod cloud_saves;
 mod combined_achievements;
 mod config;
+mod downloads;
 mod emulation;
 mod error;
 mod events;

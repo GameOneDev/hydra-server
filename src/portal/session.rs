@@ -336,7 +336,9 @@ fn extract_access_token(body: &Value) -> Option<String> {
     })
 }
 
-/// GET /portal/auth/{token} — opens a portal link and lands on the portal.
+/// GET /portal/auth/{token} — opens a portal link and lands on the portal,
+/// which says so itself when the link is no good: a person opened this from a
+/// message, and an API error leaves them on a blank page with nothing to click.
 async fn link_sign_in(
     State(state): State<AppState>,
     Path(token): Path<String>,
@@ -346,19 +348,21 @@ async fn link_sign_in(
         &DecodingKey::from_secret(state.config.secret.as_bytes()),
         &Validation::new(Algorithm::HS256),
     )
-    .map_err(|_| ApiError::unauthorized("This link has expired. Ask for a new one."))?
-    .claims;
-
-    if claims.typ != "portal-link" {
-        return Err(ApiError::unauthorized("invalid link"));
-    }
+    .ok()
+    .map(|data| data.claims)
+    .filter(|claims| claims.typ == "portal-link");
+    let Some(claims) = claims else {
+        return Ok(Redirect::to("/portal?link=expired").into_response());
+    };
 
     let user: Option<(String, String)> =
         sqlx::query_as("SELECT id, display_name FROM users WHERE id = ? AND is_blocked = 0")
             .bind(&claims.sub)
             .fetch_optional(&state.pool)
             .await?;
-    let (id, display_name) = user.ok_or_else(|| ApiError::unauthorized("account unavailable"))?;
+    let Some((id, display_name)) = user else {
+        return Ok(Redirect::to("/portal?link=unavailable").into_response());
+    };
 
     let session = issue(&state, &id, SESSION_TTL_SECONDS, "portal")?;
 
@@ -447,5 +451,52 @@ mod tests {
         /* A non-string token is a shape we don't understand, not a token. */
         assert!(extract_access_token(&json!({ "accessToken": 42 })).is_none());
         assert!(extract_access_token(&json!({ "data": {} })).is_none());
+    }
+
+    async fn open(state: &AppState, token: &str) -> (StatusCode, String, bool) {
+        let response = link_sign_in(State(state.clone()), Path(token.to_string()))
+            .await
+            .expect("a person opened this, so it always leads to a page");
+        let headers = response.headers();
+        (
+            response.status(),
+            headers[header::LOCATION]
+                .to_str()
+                .expect("a location")
+                .to_string(),
+            headers.contains_key(header::SET_COOKIE),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_link_that_is_no_good_lands_on_the_portal() {
+        let server = crate::testing::TestServer::start().await;
+        server.add_user("blocked").await;
+        server
+            .execute("UPDATE users SET is_blocked = 1 WHERE id = 'blocked'")
+            .await;
+        let link = |user: &str, ttl| issue(&server.state, user, ttl, "portal-link").unwrap();
+
+        assert_eq!(
+            open(&server.state, &link("alice", 60)).await,
+            (StatusCode::SEE_OTHER, "/portal".to_string(), true)
+        );
+        for (what, token, expected) in [
+            ("expired", link("alice", -3600), "/portal?link=expired"),
+            ("garbage", "//evil.example".into(), "/portal?link=expired"),
+            (
+                "a session, not a link",
+                issue(&server.state, "alice", 60, "portal").unwrap(),
+                "/portal?link=expired",
+            ),
+            ("blocked", link("blocked", 60), "/portal?link=unavailable"),
+            ("missing", link("nobody", 60), "/portal?link=unavailable"),
+        ] {
+            assert_eq!(
+                open(&server.state, &token).await,
+                (StatusCode::SEE_OTHER, expected.to_string(), false),
+                "{what}"
+            );
+        }
     }
 }

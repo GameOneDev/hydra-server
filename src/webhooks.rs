@@ -129,39 +129,51 @@ fn no_answer(err: &reqwest::Error) -> String {
     format!("No answer: {cause}")
 }
 
+/// What an earlier version wrote about a webhook, with the host in place of the
+/// address, or `None` if there is no address in it. `text` is the sentence
+/// itself, or what a task that ran because of it gave as its reason, which has
+/// the kind of the event in front.
+fn without_address(text: &str) -> Option<String> {
+    let (before, sentence) = text.split_at(text.find("Webhook ")?);
+    /* "Webhook added: Sync for https://…" has a label, and is new. */
+    let (what, url) = sentence.split_once(" for ")?;
+    matches!(
+        what,
+        "Webhook added" | "Webhook updated" | "Webhook removed"
+    )
+    .then(|| format!("{before}{what}: {}", display_name("", url)))
+}
+
 /// Takes the addresses out of what earlier versions wrote to the history:
-/// "Webhook added for https://…" and the whole address in the detail.
+/// "Webhook added for https://…", the same sentence as the description when it
+/// was too long for a title, the whole address in the detail, and the reason of
+/// every task that ran because of such an event.
 ///
 /// Run at startup and after a restore, not as a migration: a backup can only be
 /// restored from the panel while its migrations match the server's, so a
-/// migration would cost every backup there is for a change of three texts.
+/// migration would cost every backup there is for a change of a few texts.
 pub async fn forget_addresses(pool: &sqlx::SqlitePool) -> sqlx::Result<()> {
     const KINDS: &str =
         "kind IN ('admin.webhook.created', 'admin.webhook.updated', 'admin.webhook.deleted')";
 
-    let written: Vec<(i64, String)> = sqlx::query_as(&format!(
-        "SELECT id, summary FROM events WHERE {KINDS} AND summary LIKE 'Webhook % for %'"
-    ))
-    .fetch_all(pool)
+    rewrite(
+        pool,
+        &format!("SELECT id, summary FROM events WHERE {KINDS} AND summary LIKE 'Webhook % for %'"),
+        "UPDATE events SET summary = ?1 WHERE id = ?2",
+    )
     .await?;
-
-    for (id, summary) in written {
-        /* "Webhook added: Sync for https://…" has a label, and is new. */
-        let Some((what, url)) = summary.split_once(" for ") else {
-            continue;
-        };
-        if !matches!(
-            what,
-            "Webhook added" | "Webhook updated" | "Webhook removed"
-        ) {
-            continue;
-        }
-        sqlx::query("UPDATE events SET summary = ? WHERE id = ?")
-            .bind(format!("{what}: {}", display_name("", url)))
-            .bind(id)
-            .execute(pool)
-            .await?;
-    }
+    rewrite(
+        pool,
+        &format!(
+            "SELECT id, json_extract(detail, '$.description') FROM events
+             WHERE {KINDS} AND CASE WHEN json_valid(detail)
+                                    THEN json_extract(detail, '$.description')
+                                         LIKE 'Webhook % for %' ELSE 0 END"
+        ),
+        "UPDATE events SET summary = ?1, detail = json_remove(detail, '$.description')
+         WHERE id = ?2",
+    )
+    .await?;
 
     sqlx::query(&format!(
         "UPDATE events SET detail = json_remove(detail, '$.url')
@@ -171,6 +183,37 @@ pub async fn forget_addresses(pool: &sqlx::SqlitePool) -> sqlx::Result<()> {
     .execute(pool)
     .await?;
 
+    rewrite(
+        pool,
+        "SELECT id, reason FROM scheduled_task_runs
+         WHERE reason LIKE 'admin.webhook.%Webhook % for %'",
+        "UPDATE scheduled_task_runs SET reason = ?1 WHERE id = ?2",
+    )
+    .await?;
+    rewrite(
+        pool,
+        "SELECT id, json_extract(detail, '$.reason') FROM events
+         WHERE kind LIKE 'system.task.%'
+           AND CASE WHEN json_valid(detail)
+                    THEN json_extract(detail, '$.reason')
+                         LIKE 'admin.webhook.%Webhook % for %' ELSE 0 END",
+        "UPDATE events SET detail = json_set(detail, '$.reason', ?1) WHERE id = ?2",
+    )
+    .await
+}
+
+/// Runs `update` on every row of `select` that has an address in its text.
+async fn rewrite(pool: &sqlx::SqlitePool, select: &str, update: &str) -> sqlx::Result<()> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(select).fetch_all(pool).await?;
+    for (id, text) in rows {
+        if let Some(clean) = without_address(&text) {
+            sqlx::query(update)
+                .bind(clean)
+                .bind(id)
+                .execute(pool)
+                .await?;
+        }
+    }
     Ok(())
 }
 
@@ -461,6 +504,129 @@ mod tests {
                 ("Webhook removed: discord.com", Some("not json")),
                 ("Webhook added: Mine", Some(r#"{"id":"w"}"#)),
                 ("Webhook updated: Alerts for ops", None),
+            ]
+        );
+    }
+
+    /// An address that is too long for a title went on in the description, and
+    /// the reason of a task that waited for such an event had the title in it.
+    #[tokio::test]
+    async fn a_long_address_leaves_the_description_and_the_reasons_too() {
+        let server = crate::testing::TestServer::start().await;
+        let token = "t".repeat(68);
+        let url = format!("https://discord.com/api/webhooks/1234567890123456789/{token}");
+        assert!(url.len() > 120, "as long as Discord's are");
+
+        let long = format!("Webhook updated for {url}");
+        let cut = format!("{}…", long.chars().take(139).collect::<String>());
+        let described = json!({ "id": "w", "description": long }).to_string();
+        let reason = format!("admin.webhook.updated: {cut}");
+        let task = json!({ "task": "backup", "reason": reason }).to_string();
+        let other = json!({ "task": "backup", "reason": "every day at 03:00 UTC" }).to_string();
+        let labelled = "Webhook updated: Webhook added for the ops channel";
+
+        for (id, kind, summary, detail) in [
+            (1, "admin.webhook.updated", cut.as_str(), &described),
+            /* Cleaned by the version that only looked at the title. */
+            (
+                2,
+                "admin.webhook.updated",
+                "Webhook updated: discord.com",
+                &described,
+            ),
+            (
+                3,
+                "system.task.ran",
+                "Back up the database: Saved a backup",
+                &task,
+            ),
+            (
+                4,
+                "system.task.failed",
+                "Back up the database failed",
+                &task,
+            ),
+            (5, "system.task.ran", "Back up the database: Done", &other),
+            (
+                6,
+                "admin.webhook.updated",
+                labelled,
+                &json!({ "id": "w", "description": labelled }).to_string(),
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO events (id, at, kind, category, summary, detail)
+                 VALUES (?, '2026', ?, 'admin', ?, ?)",
+            )
+            .bind(id)
+            .bind(kind)
+            .bind(summary)
+            .bind(detail)
+            .execute(&server.state.pool)
+            .await
+            .expect("an event");
+        }
+        for reason in [
+            reason.as_str(),
+            &format!("admin.webhook.deleted — Webhook removed for {url}"),
+            "admin.webhook.updated: Webhook updated: Mine",
+            "every day at 03:00 UTC",
+        ] {
+            sqlx::query(
+                "INSERT INTO scheduled_task_runs
+                    (task_id, trigger, reason, started_at, finished_at, duration_ms, status,
+                     summary, detail)
+                 VALUES ('backup', 'event', ?, '2026', '2026', 1, 'ok', 'Done', '{}')",
+            )
+            .bind(reason)
+            .execute(&server.state.pool)
+            .await
+            .expect("a run");
+        }
+
+        for _ in 0..2 {
+            forget_addresses(&server.state.pool)
+                .await
+                .expect("the clean-up");
+        }
+
+        let events: Vec<(String, String)> =
+            sqlx::query_as("SELECT summary, detail FROM events ORDER BY id")
+                .fetch_all(&server.state.pool)
+                .await
+                .expect("the history");
+        let runs: Vec<String> =
+            sqlx::query_scalar("SELECT reason FROM scheduled_task_runs ORDER BY id")
+                .fetch_all(&server.state.pool)
+                .await
+                .expect("the runs");
+        for text in events.iter().flat_map(|(a, b)| [a, b]).chain(&runs) {
+            assert!(!text.contains("api/webhooks"), "{text}");
+            assert!(!text.contains("tttt"), "{text}");
+        }
+
+        for (summary, detail) in &events[..2] {
+            assert_eq!(summary, "Webhook updated: discord.com");
+            assert_eq!(detail, r#"{"id":"w"}"#);
+        }
+        for (_, detail) in &events[2..4] {
+            let detail: Value = serde_json::from_str(detail).expect("still JSON");
+            assert_eq!(detail["task"], "backup");
+            assert_eq!(
+                detail["reason"],
+                "admin.webhook.updated: Webhook updated: discord.com"
+            );
+        }
+        assert_eq!(events[4].1, other);
+        assert_eq!(events[5].0, labelled);
+        assert!(events[5].1.contains(labelled), "{}", events[5].1);
+        assert_eq!(
+            runs,
+            [
+                "admin.webhook.updated: Webhook updated: discord.com",
+                "admin.webhook.deleted — Webhook removed: discord.com",
+                "admin.webhook.updated: Webhook updated: Mine",
+                "every day at 03:00 UTC",
             ]
         );
     }
