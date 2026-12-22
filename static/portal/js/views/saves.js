@@ -66,7 +66,7 @@ export default {
         if (changed()) saves = await api.get("/portal/api/saves", null, { signal });
         const rows = saves.filter((save) => (!query.type || save.kind === query.type) && matches(save, query.q));
         summary.textContent = describeAll(rows);
-        table.update(rows, query);
+        table.update(rows, query, saves);
       },
     };
   },
@@ -126,7 +126,7 @@ export const game = {
             { inline: true },
           ),
         );
-        table.update(saves, query);
+        table.update(saves, query, saves);
       },
     };
   },
@@ -178,6 +178,8 @@ export function bySize(saves) {
 }
 
 function savesTable(ctx, { showGame = true, empty: nothing }) {
+  /* Every save, also those a search left out. */
+  let all = [];
   const table = createTable({
     label: "Your saves",
     /* Three tables on the server, each with ids of its own. */
@@ -190,9 +192,10 @@ function savesTable(ctx, { showGame = true, empty: nothing }) {
         key: "game",
         label: showGame ? "Game" : "Save",
         sortable: showGame,
-        min: 144,
+        min: 208,
+        tight: 140,
         render: (row) => {
-          const from = row.hostname || row.detail;
+          const from = [row.hostname, row.detail].filter(Boolean).join(", ");
           const more = from ? fold("device", from) : null;
           return showGame
             ? gameCell(row.game, { link: false, sub: describe(row), more, fallback: row.kind === "emulation" ? "memory-stick" : undefined })
@@ -219,13 +222,15 @@ function savesTable(ctx, { showGame = true, empty: nothing }) {
             : h("span", { class: "faint", text: "Unknown" }),
       },
       { key: "updated", label: "Updated", sortable: true, width: 128, drop: 2, render: (row) => agoAndDay(row.at) },
-      { key: "actions", label: "", className: "actions", width: 72, render: (row, { toggle }) => actions(row, ctx, toggle) },
+      { key: "actions", label: "", className: "actions", width: 72, render: (row, { toggle }) => actions(row, ctx, toggle, () => all) },
     ],
   });
 
   return {
     node: table.node,
-    update(rows, query) {
+    /** `rows` to show, out of `known`. */
+    update(rows, query, known) {
+      all = known;
       const sort = ORDER[query.sort] ? query.sort : SORT;
       const dir = query.dir === "asc" ? "asc" : "desc";
       const order = ORDER[sort];
@@ -243,25 +248,30 @@ function describe(row) {
 const PATHS = { cloud: "cloud-saves", legacy: "backups", emulation: "emulation-saves" };
 const pathOf = (row) => `/portal/api/${PATHS[row.kind]}/${encodeURIComponent(row.id)}`;
 
-function actions(row, ctx, toggle) {
+function actions(row, ctx, toggle, known) {
   return [
     toggle("list"),
     row.kind !== "cloud" && row.state !== "pending"
       ? iconButton("download", "Download", { small: true, onclick: () => download(`${pathOf(row)}/download`) })
       : null,
-    iconButton("trash-2", "Delete", { small: true, danger: true, onclick: (event) => remove(row, ctx, event.currentTarget) }),
+    iconButton("trash-2", "Delete", { small: true, danger: true, onclick: (event) => remove(row, ctx, event.currentTarget, known()) }),
   ];
 }
 
-/** What is lost, which depends on what it is. */
-function warning(row) {
+/** What is lost, which depends on what it is and on what stays of `known`. */
+function warning(row, known) {
   const name = fmt.saveName(row);
   const size = fmt.bytes(row.sizeBytes);
   if (row.state === "pending") {
     return `This upload for ${name} hasn’t finished, so there is nothing in it to restore. Your other saves stay.`;
   }
   if (row.state === "superseded") {
-    return `This is an older version of your ${name} save, ${size}. The save in use stays, but you can no longer go back to this one.`;
+    const others = known.filter((save) => save.kind === row.kind && save.id !== row.id && save.state !== "pending" && sameGame(save, row));
+    if (!row.game?.objectId) return `This is an older version of ${name}, ${size}. You can no longer go back to it.`;
+    if (!others.length) return `This is the last copy of your ${name} save on this server, ${size}. This can’t be undone.`;
+    return others.some((save) => save.state !== "superseded")
+      ? `This is an older version of your ${name} save, ${size}. The save in use stays, but you can no longer go back to this one.`
+      : `This is an older version of your ${name} save, ${size}. No save in use is left here, only other older versions, and you can no longer go back to this one.`;
   }
   if (row.kind === "cloud") {
     return `Your cloud save for ${name} is removed from this server. The launcher uploads it again the next time you play, but if your computer no longer has the files, it is gone.`;
@@ -269,10 +279,12 @@ function warning(row) {
   return `${size} for ${name} is removed from this server. This can’t be undone.`;
 }
 
-async function remove(row, ctx, control) {
+const sameGame = (a, b) => a.game?.shop === b.game?.shop && a.game?.objectId === b.game?.objectId;
+
+async function remove(row, ctx, control, known) {
   const sure = await confirm({
     title: { pending: "Delete this upload?", superseded: "Delete this older version?" }[row.state] ?? "Delete this save?",
-    body: warning(row),
+    body: warning(row, known),
     confirmLabel: "Delete",
     danger: true,
   });

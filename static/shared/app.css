@@ -234,6 +234,15 @@ fieldset {
 main:focus-visible {
   outline: none;
 }
+/* What Tab leads to must not end up behind the bar at the top. Set on the
+   content and not as padding of the page: what is in the bar would count as
+   covered too, and the page would jump for it. */
+main :is(a, button, input, select, textarea, [tabindex]) {
+  scroll-margin-top: 80px;
+}
+.portal main :is(a, button, input, select, textarea, [tabindex]) {
+  scroll-margin-top: 124px;
+}
 ::selection {
   background: var(--accent-dim);
 }
@@ -272,6 +281,10 @@ main:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: 3px;
+}
+/* A line inside a line that is cut itself: the ring is the inner one's. */
+.cut:has(.cut > :focus-visible) {
+  overflow: visible;
 }
 .cut > :focus-visible {
   outline: none;
@@ -2642,6 +2655,23 @@ dialog::backdrop {
     white-space: normal;
     overflow-wrap: anywhere;
   }
+}
+/* The same for a table that is this short of room in a wider window. */
+.table.crowded .game {
+  grid-template-columns: minmax(0, 1fr);
+}
+.table.crowded .cover {
+  display: none;
+}
+.table.tight td > .cut,
+.table.tight .two > [data-gone],
+.table:is(.tight, .crowded) .two .cut {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Its text has a mark in front, which would lift it off the line. */
+.table .who .trouble {
+  vertical-align: -3px;
 }
 
 /* ------------------------------------------------------------ narrowing */

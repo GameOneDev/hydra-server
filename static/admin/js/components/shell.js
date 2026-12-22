@@ -105,7 +105,7 @@ export function createShell({ onSearch, onReload, onSignOut }) {
     const menu = sidebar();
     menu.setActive(path);
     if (data) menu.setOverview(data);
-    const close = openOverlay("drawer menu-drawer", "Menu", menu.node);
+    const close = openOverlay("drawer menu-drawer", "Menu", menu.node, { keep: true });
     /* Also for the screen that is already open. */
     menu.node.addEventListener("click", (event) => {
       if (event.target.closest("a")) close();

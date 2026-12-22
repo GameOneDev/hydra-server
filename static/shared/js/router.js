@@ -16,13 +16,14 @@
  */
 
 const routes = [];
-let handlers = { onRoute: async () => {}, onQuery: async () => {} };
+let handlers = { onRoute: async () => {}, onQuery: async () => {}, mayLeave: () => null };
 
 /* What the screen currently shows, so a history event can tell which of the
    two kinds of change it is. */
 let shown = { path: null, hash: null };
 let turn = 0;
 let moving = false;
+let asking = false;
 
 /** register("/users/:id", view): `:name` segments become params. */
 export function register(pattern, view) {
@@ -64,12 +65,36 @@ export function current() {
 /** Opens a screen. Adds a history entry unless `replace` is set. */
 export function navigate(to, { replace = false } = {}) {
   const hash = to.startsWith("#") ? to : `#${to}`;
-  if (hash === location.hash || replace) history.replaceState({ y: 0 }, "", hash);
-  else {
-    remember();
-    history.pushState({ y: 0 }, "", hash);
-  }
-  return dispatch(0);
+  return leaving(hash, () => {
+    if (hash === location.hash || replace) history.replaceState({ y: 0 }, "", hash);
+    else {
+      remember();
+      history.pushState({ y: 0 }, "", hash);
+    }
+    return dispatch(0);
+  });
+}
+
+/**
+ * Goes on with `go`, after the question about unsaved edits if there is one:
+ * `handlers.mayLeave` returns null, or a promise of the answer. `stay` runs
+ * when they are to be kept. Without a question `go` runs right away.
+ */
+function leaving(hash, go, stay) {
+  if (asking) return Promise.resolve();
+  const samePath = hash.replace(/^#/, "").split("?")[0] === shown.path;
+  const answer = samePath ? null : handlers.mayLeave();
+  if (!answer) return go();
+
+  /* After Back the address is the next screen's already. The scroll position
+     of this one doesn't belong on that entry. */
+  asking = true;
+  moving = true;
+  return answer.then((sure) => {
+    asking = false;
+    moving = false;
+    return sure ? go() : stay?.();
+  });
 }
 
 /**
@@ -123,11 +148,12 @@ let listening = false;
 /**
  * Starts routing, or starts it over after signing in again.
  *
- * Both handlers get the route and return a promise that settles once the
- * screen shows it; the scroll position is applied after that.
+ * `onRoute` and `onQuery` get the route and return a promise that settles once
+ * the screen shows it; the scroll position is applied after that. `mayLeave`
+ * is asked before the path changes.
  */
-export function start({ onRoute, onQuery }) {
-  handlers = { onRoute, onQuery };
+export function start({ onRoute, onQuery, mayLeave }) {
+  handlers = { onRoute, onQuery, mayLeave };
   shown = { path: null, hash: null };
   if (!listening) listen();
   return dispatch(history.state?.y ?? 0);
@@ -163,7 +189,12 @@ function listen() {
      two events they send for the last one. */
   const follow = () => {
     if (location.hash === shown.hash) return;
-    dispatch(history.state?.y ?? 0);
+    const { hash } = shown;
+    leaving(
+      location.hash || "#/",
+      () => dispatch(history.state?.y ?? 0),
+      () => history.pushState({ y: scrollY }, "", hash),
+    );
   };
   addEventListener("popstate", follow);
   addEventListener("hashchange", follow);

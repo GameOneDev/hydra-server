@@ -22,9 +22,10 @@ import {
   toast,
   totals,
   trouble,
+  twoLines,
   userCell,
 } from "/assets/shared/js/components/ui.js";
-import { createTable, searchBox, toolbar } from "/assets/shared/js/components/table.js";
+import { createTable, fold, searchBox, toolbar } from "/assets/shared/js/components/table.js";
 import { loadSaves, savesTable } from "/assets/admin/js/views/saves.js";
 
 const SORT = "storage";
@@ -99,7 +100,7 @@ function describeAll(page) {
   if (!page.unnamed) return text;
   return [
     `${text}. ${fmt.number(page.unnamed)} ${page.unnamed === 1 ? "has" : "have"} no name. `,
-    h("a", { class: "link dim", href: "#/maintenance", text: "Refresh game metadata" }),
+    h("a", { class: "link dim", href: "#/schedule?task=refresh-metadata", text: "Refresh game metadata" }),
     " asks the stores again.",
   ];
 }
@@ -122,10 +123,15 @@ const COLUMNS = [
     drop: 6,
     render: (row) => meter(row.share, { label: `${fmt.percent(row.share, 1)} of what all games take` }),
   },
-  { key: "storage", label: "Storage", sortable: true, num: true, width: 104, render: (row) => fmt.bytes(row.bytes) },
+  { key: "storage", label: "Storage", sortable: true, num: true, width: 104, render: storedAndPlayed },
   { key: "playtime", label: "Playtime", sortable: true, num: true, width: 108, drop: 1, render: played },
   { key: "updated", label: "Last activity", sortable: true, width: 124, drop: 2, render: (row) => agoAndDay(row.lastAt) },
 ];
+
+/** What it takes, and how long it was played where that has no column. */
+function storedAndPlayed(row) {
+  return twoLines(fmt.bytes(row.bytes), row.playtimeSeconds ? fold("playtime", `${fmt.duration(row.playtimeSeconds)} played`) : null);
+}
 
 /** In place of the store ID, which is already standing in for the name. */
 function unnamed(game) {
@@ -245,7 +251,11 @@ export const game = {
         );
         fill(
           byType,
-          detail.storage.length ? storageShares(detail.storage, { counts: kept.counts }) : empty("Nothing stored"),
+          detail.storage.length
+            ? storageShares(detail.storage, { counts: kept.counts })
+            : detail.olderVersions
+              ? empty("No save in use", "Only older versions are left. They are listed under Saves.")
+              : empty("Nothing stored"),
           detail.playtime.days
             ? facts(
                 [
@@ -288,7 +298,7 @@ function activeThisWeek(detail) {
 
 const PLAYER_COLUMNS = [
   { key: "user", label: "User", min: 176, render: (row) => userCell(row.user) },
-  { key: "storage", label: "Storage", num: true, width: 104, render: (row) => fmt.bytes(row.bytes) },
+  { key: "storage", label: "Storage", num: true, width: 104, render: storedAndPlayed },
   { key: "cloud", label: "Cloud saves", num: true, width: 112, drop: 3, render: (row) => fmt.number(row.cloudSaves) },
   { key: "backups", label: "Backups", num: true, width: 96, drop: 4, render: (row) => fmt.number(row.backups) },
   { key: "playtime", label: "Playtime", num: true, width: 104, drop: 1, render: played },
@@ -296,7 +306,7 @@ const PLAYER_COLUMNS = [
 ];
 
 /** What the game takes in all, and how many saves that is. */
-function tally({ storage }) {
+function tally({ storage, olderVersions: older }) {
   const counts = Object.fromEntries(storage.map((entry) => [entry.key, entry.items]));
   const parts = [
     counts.cloudSaves ? fmt.plural(counts.cloudSaves, "cloud save") : null,
@@ -306,7 +316,7 @@ function tally({ storage }) {
   return {
     counts,
     bytes: storage.reduce((total, entry) => total + entry.bytes, 0),
-    text: parts.length ? fmt.list(parts) : "no saves",
+    text: parts.length ? fmt.list(parts) : older ? `no save in use, ${fmt.plural(older, "older version")}` : "no saves",
   };
 }
 

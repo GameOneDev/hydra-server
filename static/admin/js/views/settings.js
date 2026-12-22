@@ -163,11 +163,7 @@ export default {
       fill(clients, clientAddress(data.proxy));
     };
 
-    const guard = (event) => {
-      if (forms.some((form) => form.dirty)) event.preventDefault();
-    };
-    addEventListener("beforeunload", guard);
-    ctx.onLeave(() => removeEventListener("beforeunload", guard));
+    ctx.guard(() => forms.some((form) => form.dirty));
 
     return {
       node: h("div", {}, overridden, columns),

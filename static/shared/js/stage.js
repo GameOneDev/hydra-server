@@ -16,7 +16,7 @@
 
 import { h } from "/assets/shared/js/dom.js";
 import { navigate, setQuery } from "/assets/shared/js/router.js";
-import { closeOverlays, toast } from "/assets/shared/js/components/ui.js";
+import { closeOverlays, confirm, toast } from "/assets/shared/js/components/ui.js";
 import { hideTip } from "/assets/shared/js/components/charts.js";
 
 /* A request faster than this shows no sign of loading: a flicker says less
@@ -84,8 +84,47 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
   }
 
   async function refresh() {
+    /* The screen on its way is the one that counts, and it may have asked
+       before the change that called for this. */
+    if (next) return openWithPatience(next.route);
     await live?.reload("refresh");
   }
+
+  /** The router's news that the path is another one. */
+  function onPath(route) {
+    /* The search and the menu belong to the panel, not to a screen. They stay
+       when one arrives, and go when someone moves on. */
+    closeOverlays({ kept: true });
+    if (!next || live?.path !== route.path) return openWithPatience(route);
+
+    /* Back before the next screen was there: this one never left, so it keeps
+       everything it has. */
+    next.abandon();
+    next = null;
+    live.agreed = false;
+    delete frame.dataset.busy;
+    hideTip();
+    onRoute?.(route);
+    return update(route);
+  }
+
+  /** The question to answer before the current screen can go, or null. */
+  function mayLeave() {
+    const scene = live;
+    if (!scene?.dirty() || scene.agreed) return null;
+    return confirm({
+      title: "Discard your changes?",
+      body: "What you changed on this screen isn’t saved yet.",
+      confirmLabel: "Discard",
+      danger: true,
+    }).then((sure) => (scene.agreed = sure));
+  }
+
+  /* The same for closing the tab, where the browser asks. */
+  const beforeUnload = (event) => {
+    if (live?.dirty()) event.preventDefault();
+  };
+  addEventListener("beforeunload", beforeUnload);
 
   function createScene(route) {
     const scene = {
@@ -93,6 +132,9 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
       route,
       node: null,
       header() {},
+      dirty: () => false,
+      /* Whether losing the edits was agreed to. */
+      agreed: false,
       gone: false,
       failed: false,
     };
@@ -108,6 +150,11 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
       params: route.params,
       get query() {
         return scene.route.query;
+      },
+      /** False once the user has gone on to another screen: what an answer
+       *  would open then has no place there. */
+      get here() {
+        return live === scene && !next;
       },
       /**
        * Changes the address and reloads what depends on it, in place. Resolves
@@ -135,6 +182,10 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
        *  around it (the sidebar counts) needs reading again. */
       refreshChrome() {
         onChange?.();
+      },
+      /** `dirty()` says whether there are unsaved edits. Leaving then asks. */
+      guard(dirty) {
+        scene.dirty = dirty;
       },
       /** Runs when the user goes to another screen. */
       onLeave(callback) {
@@ -175,18 +226,27 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
       owed = null;
     };
 
-    scene.reload = async (reason) => {
+    scene.reload = (reason) => {
+      const mine = {};
+      scene.latest = mine;
+      /* Not on the scene: a screen that corrects its own address while it
+         loads starts one reload inside another. */
+      mine.done = run(reason, mine);
+      return mine.done;
+    };
+
+    const run = async (reason, mine) => {
       const waiting = setTimeout(() => {
         frame.dataset.busy = "";
         scene.node.setAttribute("aria-busy", "true");
       }, PATIENCE);
-      const mine = {};
-      scene.latest = mine;
 
       try {
         await scene.load(reason);
         scene.failed = false;
       } catch (error) {
+        /* A later one took over, so how that ends is how this ends. */
+        if (scene.latest !== mine) return scene.latest.done;
         /* The screen keeps what it has. Losing a page full of data to one
            failed request would be the worse outcome. */
         if (error.name !== "AbortError" && error.status !== 401 && !scene.gone) {
@@ -212,7 +272,7 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
         h("button", {
           class: "btn",
           text: "Try again",
-          onclick: () => openWithPatience(scene.route),
+          onclick: () => openWithPatience((next ?? scene).route),
         }),
       );
       /* Nothing in there can take an update: a reload has to open it again. */
@@ -240,12 +300,14 @@ export function createStage({ host, frame, setHeader, onRoute, onChange }) {
   }
 
   return {
-    onRoute: openWithPatience,
+    onRoute: onPath,
     onQuery: update,
+    mayLeave,
     refresh,
     /** Leaves the current screen without opening another: signed out. */
     clear() {
       closed = true;
+      removeEventListener("beforeunload", beforeUnload);
       next?.abandon();
       live?.leave();
       next = null;

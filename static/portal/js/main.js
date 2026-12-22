@@ -36,12 +36,21 @@ const app = document.getElementById("app");
 let shell = null;
 let stage = null;
 
+/* Why a sign-in link from the admin didn't work: link_sign_in in
+   src/portal/session.rs sends people here with the reason. */
+const DEAD_LINK = {
+  expired: "This link has expired. Ask for a new one, or sign in here.",
+  unavailable: "This account can’t sign in here right now. Ask whoever runs this server.",
+};
+
 async function boot() {
+  const problem = DEAD_LINK[new URLSearchParams(location.search).get("link")] ?? "";
+  if (location.search) history.replaceState(history.state, "", location.pathname + location.hash);
   try {
     showApp(await api.get("/portal/api/session"));
   } catch (error) {
     if (error.status === 403) showUnavailable(error.message);
-    else showLogin(error.status === 401 ? "" : error.message);
+    else showLogin(error.status === 401 ? problem : error.message);
   } finally {
     app.removeAttribute("aria-busy");
   }

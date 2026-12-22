@@ -82,7 +82,7 @@ export default {
           items.length
             ? null
             : saves.length
-              ? empty("No game to show", "None of your saves here belongs to a single game.", h("a", { class: "btn small", href: "#/saves", text: "Your saves" }))
+              ? empty(...NO_GAMES[saves.some((save) => save.game?.objectId) ? "older" : "none"], h("a", { class: "btn small", href: "#/saves", text: "Your saves" }))
               : empty("No saves here yet", "Turn on cloud saves in the launcher and they’ll appear here."),
         );
 
@@ -144,6 +144,12 @@ function fullNotice() {
   node.style.marginBottom = "24px";
   return node;
 }
+
+/* Why there are saves and still no game to draw. */
+const NO_GAMES = {
+  older: ["No save in use", "Only older versions and unfinished uploads are here."],
+  none: ["No game to show", "None of your saves here belongs to a single game."],
+};
 
 /** What the treemap shows: the games, and next to them everything else. That is
  *  what is left of the space in use, not a sum: saves can share files. */

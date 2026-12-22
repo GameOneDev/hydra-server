@@ -9,7 +9,7 @@ import { h, fill, icon } from "/assets/shared/js/dom.js";
 import * as fmt from "/assets/shared/js/format.js";
 import { api } from "/assets/shared/js/api.js";
 import { act, ago, button, confirm, facts, iconButton, meter, more, notice, section, toast, trouble, twoLines } from "/assets/shared/js/components/ui.js";
-import { createTable } from "/assets/shared/js/components/table.js";
+import { createTable, fold } from "/assets/shared/js/components/table.js";
 
 const PER_PAGE = 25;
 
@@ -117,7 +117,7 @@ export default {
       draw();
       /* The button that was pressed went with the last of the files. */
       const focused = document.activeElement;
-      if (focused === document.body || focused?.closest("[hidden]")) panel.focus();
+      if (focused === document.body || focused?.closest("[hidden]")) panel.focus({ preventScroll: true });
       ctx.refresh();
     });
 
@@ -362,7 +362,15 @@ function missingSection(ctx) {
     key: (row) => [row.kind, row.key, row.detail.snapshotId].join(" "),
     onPage: (page) => ctx.setQuery({ missing: page > 1 ? page : null }),
     columns: [
-      { key: "file", label: "File", min: 196, render: (row) => twoLines(KINDS[row.kind] ?? fmt.label(row.kind), path(row), { title: row.key }) },
+      {
+        key: "file",
+        label: "File",
+        min: 196,
+        render: (row) =>
+          twoLines([KINDS[row.kind] ?? fmt.label(row.kind), row.detail.bytes ? fold("size", `, ${fmt.bytes(row.detail.bytes)}`) : null], path(row), {
+            title: row.key,
+          }),
+      },
       { key: "owner", label: "Owner", width: 152, render: owner },
       { key: "size", label: "Size", num: true, width: 96, drop: 1, render: (row) => (row.detail.bytes ? fmt.bytes(row.detail.bytes) : h("span", { class: "faint", text: "unknown" })) },
     ],

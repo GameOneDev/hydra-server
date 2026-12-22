@@ -20,7 +20,6 @@ import {
   twoLines,
 } from "/assets/shared/js/components/ui.js";
 import { createTable, fold } from "/assets/shared/js/components/table.js";
-import { FAMILIES } from "/assets/shared/js/components/events.js";
 import { forgetScan } from "/assets/admin/js/views/storage.js";
 
 /* What the server accepts, MAX_UPLOAD_BYTES in src/admin/backups.rs. It drops
@@ -149,12 +148,9 @@ const pathOf = (row) => `/admin/api/backups/${encodeURIComponent(row.name)}`;
 /* The file's date is when it arrived here, not when its data was current. */
 const isUploaded = (row) => row.name.startsWith("hydra-uploaded-");
 
-/** "every day at 03:00 UTC · when backup. happens", as the panel writes it. */
+/** "every day at 03:00 UTC · when the server starts", as the panel writes it. */
 function sentence(label) {
-  const text = Object.entries(FAMILIES).reduce(
-    (words, [kind, [name]]) => words.replaceAll(`when ${kind} happens`, `when an event about ${fmt.inSentence(name)} is recorded`),
-    label.replaceAll(" · ", ", "),
-  );
+  const text = label.replaceAll(" · ", ", ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 

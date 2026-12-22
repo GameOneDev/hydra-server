@@ -41,6 +41,7 @@ export function openPalette() {
       clearTimeout(timer);
       turn += 1;
       picked = false;
+      failure = null;
       /* What was found so far and still fits stays, so the list doesn't
          collapse on every key. */
       show([...places(), ...hits.filter((hit) => hit.label.toLowerCase().includes(typed().toLowerCase()))], typed().length >= 2);
@@ -65,8 +66,9 @@ export function openPalette() {
   let items = [];
   let options = [];
   let active = 0;
-  /* Users and games of the last search. */
+  /* Users and games of the last search, and why there may be more. */
   let hits = [];
+  let failure = null;
   /* Whether the arrow keys moved the selection since the last key. */
   let picked = false;
   const typed = () => input.value.trim();
@@ -110,7 +112,9 @@ export function openPalette() {
       if (item.group !== items[index - 1]?.group) nodes.push(h("div", { class: "group", text: item.group }));
       nodes.push(options[index]);
     });
-    if (!nodes.length) nodes.push(h("div", { class: "group", text: searching ? "Searching…" : `Nothing found for “${typed()}”` }));
+    if (searching && !nodes.length) nodes.push(h("div", { class: "group", text: "Searching…" }));
+    else if (failure && !searching) nodes.push(h("div", { class: "group warn", text: `The search didn’t work: ${failure}` }));
+    else if (!nodes.length) nodes.push(h("div", { class: "group", text: `Nothing found for “${typed()}”` }));
     fill(results, ...nodes);
     active = 0;
     const again = chosen ? items.findIndex((item) => item.to === chosen) : -1;
@@ -125,17 +129,22 @@ export function openPalette() {
   const search = async () => {
     const mine = ++turn;
     const text = typed();
+    failure = null;
     if (text.length < 2) {
       hits = [];
       return show(places());
     }
 
-    const [users, games] = await Promise.all([
-      api.get("/admin/api/users", { q: text, perPage: 5 }).catch(() => ({ rows: [] })),
-      api.get("/admin/api/games", { q: text, perPage: 5 }).catch(() => ({ rows: [] })),
-    ]);
+    let wrong = null;
+    const find = (path) =>
+      api.get(path, { q: text, perPage: 5 }).catch((error) => {
+        wrong = error.message;
+        return { rows: [] };
+      });
+    const [users, games] = await Promise.all([find("/admin/api/users"), find("/admin/api/games")]);
     /* A slower earlier query must never overwrite a newer one's results. */
     if (mine !== turn) return;
+    failure = wrong;
 
     hits = [
       ...users.rows.map((user) => ({
@@ -162,6 +171,7 @@ export function openPalette() {
     "Search",
     [h("div", { class: "query" }, icon("search"), input, h("kbd", { text: "Esc" })), results],
     {
+      keep: true,
       onClose: () => {
         clearTimeout(timer);
         turn += 1;

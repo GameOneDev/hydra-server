@@ -72,8 +72,15 @@ function columns(ctx) {
         userCell(row, {
           sub: [
             fold("lastSeen", row.isBlocked ? trouble("Blocked", "bad") : ago(row.lastSeenAt), row.username ? `@${row.username}` : row.id),
-            row.launcherVersion && !row.isBlocked ? fold("launcher", `, Hydra ${row.launcherVersion}`) : null,
+            row.launcherVersion ? fold("launcher", `, Hydra ${row.launcherVersion}`) : null,
           ],
+          about: [
+            row.username ? `@${row.username}` : row.id,
+            row.launcherVersion ? `Hydra ${row.launcherVersion}` : null,
+            `last seen ${fmt.relative(row.lastSeenAt)}`,
+          ]
+            .filter(Boolean)
+            .join(", "),
         }),
     },
     {
@@ -96,6 +103,7 @@ function columns(ctx) {
           row.limits?.customised
             ? h("span", { text: row.quotaBytes ? `of ${fmt.bytes(row.quotaBytes)}, own limits` : "No quota, own limits" })
             : null,
+          row.playtimeSeconds ? fold("playtime", `${fmt.duration(row.playtimeSeconds)} played`) : null,
         ),
     },
     {

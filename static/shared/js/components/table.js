@@ -307,6 +307,12 @@ export function createTable(config) {
   function measure() {
     const room = wrap.clientWidth - 24;
     if (room <= 0) return;
+    wrap.classList.toggle("crowded", squeeze(room));
+  }
+
+  /** Decides on the columns for `room` px. Returns whether what is left for
+   *  the column that takes the rest is too little for a picture and a name. */
+  function squeeze(room) {
     /* What never drops has to fit too. */
     const fixed = all().filter((column) => !column.drop);
     const small = room < TIGHT || (fit && fixed.reduce((sum, column) => sum + full(column), 0) > room);
@@ -319,17 +325,24 @@ export function createTable(config) {
     }
     if (!fit) {
       table.style.minWidth = `${needed(all())}px`;
-      return;
+      return false;
     }
     const keep = [...all()];
     const candidates = keep.filter((column) => column.drop).sort((a, b) => b.drop - a.drop);
-    while (needed(keep) > room && candidates.length) keep.splice(keep.indexOf(candidates.shift()), 1);
+    /* The column that takes the rest gets the width it wants for as long as
+       others can go. Only then does it make do with its least. */
+    const wanted = () => keep.reduce((sum, column) => sum + (column.width ? least(column) : full(column)), 0);
+    while (wanted() > room && candidates.length) keep.splice(keep.indexOf(candidates.shift()), 1);
     table.style.minWidth = `${Math.min(needed(keep), needed(all()))}px`;
 
     const next = new Set(all().filter((column) => !keep.includes(column)).map((column) => column.key));
-    if (next.size === hidden.size && [...next].every((name) => hidden.has(name))) return;
-    hidden = next;
-    applyFit();
+    if (next.size !== hidden.size || [...next].some((name) => !hidden.has(name))) {
+      hidden = next;
+      applyFit();
+    }
+    const flexible = keep.filter((column) => !column.width);
+    const rest = room - needed(keep.filter((column) => column.width));
+    return flexible.length > 0 && rest / flexible.length < CROWDED;
   }
 
   const shown = () => all().filter((column) => !hidden.has(column.key));
@@ -436,6 +449,8 @@ function sortPicker(onPick) {
 
 /* Less room than this is a phone's. */
 const TIGHT = 480;
+/* A cover and its gap take 76px, and a name needs about as much again. */
+const CROWDED = 200;
 
 /**
  * What a column that had no room leaves behind in another one's cell: `node`
@@ -657,7 +672,8 @@ function menu(label, iconName, panel) {
   const escape = (event) => {
     if (event.key !== "Escape") return;
     set(false);
-    trigger.focus();
+    /* The page may have been scrolled away from it since. */
+    trigger.focus({ preventScroll: true });
   };
   /* Listens only while it is open, so a screen that is gone leaves nothing
      behind on the window. */

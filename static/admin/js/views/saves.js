@@ -137,7 +137,7 @@ export function savesTable(ctx, { showUser = true, showGame = true } = {}) {
         render: (row) => {
           /* The device goes first, so with a name there is one before it. */
           const name = fmt.userName(row.user);
-          const from = row.hostname || row.detail;
+          const from = [row.hostname, row.detail].filter(Boolean).join(", ");
           const more = h(
             "span",
             { class: "cut" },
@@ -215,21 +215,27 @@ function actions(row, ctx, toggle) {
   ];
 }
 
-async function remove(row, ctx, control) {
+/** What is lost, which depends on what it is. The list comes in pages, so it
+ *  can't say whether another save of the same game is left. */
+function warning(row) {
   const name = fmt.saveName(row);
-  const older = row.state === "superseded";
   const size = fmt.bytes(row.sizeBytes);
+  if (row.state === "pending") {
+    return `This upload for ${name} hasn’t finished, so there is nothing in it to restore. The owner’s other saves stay.`;
+  }
+  if (row.state === "superseded") {
+    return `This is an older version of ${name}, ${size}. No launcher syncs it, but its owner can no longer go back to it.`;
+  }
+  if (row.kind === "cloud") {
+    return `This is the current cloud save for ${name}. The launcher uploads it again on the next sync, if the player still has it.`;
+  }
+  return `${size} for ${name} will be gone from this server. This can’t be undone.`;
+}
 
+async function remove(row, ctx, control) {
   const sure = await confirm({
-    title: older ? "Delete this older version?" : "Delete this save?",
-    body:
-      row.kind === "cloud"
-        ? older
-          ? `This is an older version of ${name} that no launcher syncs. The save in use stays, but its owner can no longer go back to this one.`
-          : `This is the current cloud save for ${name}. The launcher uploads it again on the next sync, if the player still has it.`
-        : older
-          ? `This is an older version of ${name}, ${size}. The save in use stays.`
-          : `${size} for ${name} will be gone from this server. This can’t be undone.`,
+    title: { pending: "Delete this upload?", superseded: "Delete this older version?" }[row.state] ?? "Delete this save?",
+    body: warning(row),
     confirmLabel: "Delete",
     danger: true,
   });
@@ -256,8 +262,8 @@ async function fileList(row) {
         label: "File",
         min: 240,
         render: (file) => {
-          const path = `${file.rawPath}/${file.relativePath}`;
-          return h("span", { class: "cut", style: { display: "block" }, title: path, text: path });
+          /* The name first: it is what tells one from the next. */
+          return twoLines(file.relativePath, file.rawPath, { title: `${file.rawPath}/${file.relativePath}` });
         },
       },
       {
@@ -265,6 +271,7 @@ async function fileList(row) {
         label: "Size",
         num: true,
         width: 156,
+        tight: 108,
         render: (file) =>
           file.stored ? fmt.bytes(file.sizeBytes) : trouble("Missing", "bad", { title: "The server has no data for this file, so it can’t be restored" }),
       },
@@ -287,6 +294,7 @@ async function fileList(row) {
 /** Everything the launcher recorded with a cloud save. */
 async function showSnapshot(id, ctx) {
   const save = await api.get(`/admin/api/cloud-saves/${encodeURIComponent(id)}`);
+  if (!ctx.here) return;
   const paths = save.customPathRawPaths ?? [];
   const states = { committed: "In use", pending: "Unfinished upload", superseded: "Older version" };
 

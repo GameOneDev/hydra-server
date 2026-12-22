@@ -169,7 +169,7 @@ export default {
 
     async function run(task, control) {
       if (task.running) return;
-      if (task.danger && !(await sureToRun(task, control))) return;
+      if (task.danger && !(await sureToRun(ctx, task, control))) return;
 
       const { ok, value } = await act(control, () => {
         started.set(task.id, Date.now());
@@ -195,7 +195,7 @@ export default {
     }
 
     async function power(task, enabled, control) {
-      if (enabled && task.danger && !(await sureToSwitchOn(task, control.node))) return;
+      if (enabled && task.danger && !(await sureToSwitchOn(ctx, task, control.node))) return;
 
       control.set(enabled);
       const { ok, value } = await act(control.node, () => api.put(pathOf(task.id), { enabled }), {
@@ -387,17 +387,17 @@ function lastRun(task, { full = false } = {}) {
 
 // --------------------------------------------------------------- confirmations
 
-async function sureToRun(task, control) {
+async function sureToRun(ctx, task, control) {
   const { ok, value } = await act(control, () => loss(task));
-  return ok && confirm({ title: `Run “${task.title}” now?`, body: value, confirmLabel: "Run now", danger: true });
+  return ok && ctx.here && confirm({ title: `Run “${task.title}” now?`, body: value, confirmLabel: "Run now", danger: true });
 }
 
-async function sureToSwitchOn(task, control) {
+async function sureToSwitchOn(ctx, task, control) {
   const { ok, value } = await act(control, () => loss(task));
   const when = task.starts.length
     ? `Once it is on, it runs without asking: ${task.starts.map((text) => text.charAt(0).toLowerCase() + text.slice(1)).join(", or ")}.`
     : "Nothing starts it yet. Once it has a trigger, it runs without asking.";
-  return ok && confirm({ title: `Let “${task.title}” run on its own?`, body: `${when} ${value}`, confirmLabel: "Turn on", danger: true });
+  return ok && ctx.here && confirm({ title: `Let “${task.title}” run on its own?`, body: `${when} ${value}`, confirmLabel: "Turn on", danger: true });
 }
 
 /** What a task that deletes for good would delete now. */

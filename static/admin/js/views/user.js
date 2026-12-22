@@ -1,6 +1,6 @@
 /** One account: what it stores, where it syncs from, and what can be done to it. */
 
-import { h, fill, icon } from "/assets/shared/js/dom.js";
+import { h, fill } from "/assets/shared/js/dom.js";
 import * as fmt from "/assets/shared/js/format.js";
 import { api } from "/assets/shared/js/api.js";
 import { navigate } from "/assets/shared/js/router.js";
@@ -58,6 +58,7 @@ export default {
     const devices = h("div");
     const limits = limitsForm(ctx, path);
     const removal = deleteSection(ctx, path);
+    ctx.guard(() => limits.dirty);
     const played = playtime({ caption: "in the last year" });
     const earlier = h("p", { class: "hint", style: { marginTop: "16px" }, hidden: true });
 
@@ -153,10 +154,9 @@ function subjectHeader(ctx, path) {
 
   const link = button("Portal link", {
     icon: "link-2",
-    title: "Create a short-lived link that signs this user in to their own portal",
     onclick: async () => {
       const { ok, value } = await act(link, () => api.post(`${path}/portal-link`));
-      if (ok) portalLink(user, value);
+      if (ok && ctx.here) portalLink(user, value);
     },
   });
   const block = button("Block", {
@@ -197,6 +197,10 @@ function subjectHeader(ctx, path) {
         ),
       );
       block.querySelector(".label-text").textContent = user.isBlocked ? "Unblock" : "Block";
+      link.disabled = user.isBlocked;
+      link.title = user.isBlocked
+        ? "A blocked user can’t sign in to the portal"
+        : "Create a short-lived link that signs this user in to their own portal";
       block.title = user.isBlocked ? "Let this user sync again" : "A blocked user keeps their data but can’t sync";
     },
   };
@@ -253,13 +257,20 @@ function storageSection() {
          and backups. The rest of the account is named, not guessed at. */
       const has = (...keys) => storage.some((entry) => keys.includes(entry.key) && entry.bytes > 0);
       const names = [
-        games.length >= 12 ? "other games" : null,
+        stored.length >= 12 ? "other games" : null,
         has("emulationSaves") ? "emulation saves" : null,
         has("artwork", "souvenirs", "hdScreenshots") ? "images" : null,
         counts.retainedCloudSaves ? "older versions" : null,
       ].filter(Boolean);
       map.update(stored, { bytes: Math.max(0, usedBytes - sum(stored)), names, label: "Everything else" });
-      fill(none, stored.length ? null : empty("No games yet", "Games show up here once a launcher uploads a cloud save or a backup."));
+      fill(
+        none,
+        stored.length
+          ? null
+          : counts.retainedCloudSaves
+            ? empty("No save in use", "What is left of this user’s games are older versions. They are listed under Saves.")
+            : empty("No games yet", "Games show up here once a launcher uploads a cloud save or a backup."),
+      );
     },
   };
 }
@@ -436,9 +447,14 @@ function achievementsTab(ctx) {
         /* Where these came from: the launcher imported the game from Steam,
            rather than the player adding it in Hydra. */
         render: (row) =>
-          gameCell(row.game, { sub: row.hasActiveSteamImport ? `${fmt.gameSub(row.game)}, Steam import` : undefined }),
+          gameCell(row.game, { unknown: true, sub: row.hasActiveSteamImport ? `${fmt.gameSub(row.game)}, Steam import` : undefined }),
       },
-      { key: "unlocked", label: "Unlocked", width: 96, render: (row) => `${fmt.number(row.unlocked)} of ${fmt.number(row.total)}` },
+      {
+        key: "unlocked",
+        label: "Unlocked",
+        width: 96,
+        render: (row) => twoLines(`${fmt.number(row.unlocked)} of ${fmt.number(row.total)}`, fold("synced", ago(row.updatedAt))),
+      },
       { key: "share", label: "", title: "Share unlocked", width: 164, drop: 2, render: (row) => meter(row.total ? row.unlocked / row.total : 0) },
       { key: "synced", label: "Synced", width: 124, drop: 1, render: (row) => agoAndDay(row.updatedAt) },
     ],
@@ -663,14 +679,20 @@ function limitsForm(ctx, path) {
   const submit = async (event) => {
     event.preventDefault();
     const sent = all.map((each) => each.state());
-    const body = { maxBytesPerUser: quota.value(), backupsPerGameLimit: backups.value(), autoDeleteSaves: replaced.value() };
+    const values = all.map((each) => each.value());
+    const [maxBytesPerUser, backupsPerGameLimit, autoDeleteSaves] = values;
+    const body = { maxBytesPerUser, backupsPerGameLimit, autoDeleteSaves };
     const { ok } = await act(save, () => api.put(`${path}/limits`, body), { done: "Limits saved, in force now" });
     if (!ok) return;
-    all.forEach((each, index) => each.saved(sent[index]));
+    all.forEach((each, index) => each.saved(sent[index], values[index]));
     ctx.refresh();
   };
 
   return {
+    get dirty() {
+      return all.some((each) => each.dirty);
+    },
+
     node: h(
       "form",
       { class: "panel", "aria-label": "Limits", onsubmit: submit },
@@ -752,12 +774,20 @@ function limit({ label, unit, input, toText, toValue, explain }) {
       return changed() ? toValue(input.value) : exact;
     },
 
-    saved(sent) {
+    get dirty() {
+      return changed();
+    },
+
+    /** What was sent is what the server has now. The next save may come before
+     *  it has said so itself. */
+    saved(sent, value) {
       base = sent;
+      exact = value;
     },
 
     follow() {
       base = { own: false, text: standard };
+      exact = null;
       mine = null;
       show(base);
     },
@@ -788,6 +818,9 @@ function deleteSection(ctx, path) {
       });
       if (!ok) return;
       ctx.refreshChrome();
+      /* Whoever has gone on to another screen stays there. */
+      if (!ctx.here) return;
+      ctx.guard(() => false);
       /* Back must not lead to an account that is gone. */
       navigate("/users", { replace: true });
     },

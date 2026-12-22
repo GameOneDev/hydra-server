@@ -5,14 +5,13 @@ import { fill, h } from "/assets/shared/js/dom.js";
 import * as fmt from "/assets/shared/js/format.js";
 import { api } from "/assets/shared/js/api.js";
 import { act, ago, agoAndDay, button, confirm, empty, gameCell, iconButton, meter, section, shot, twoLines } from "/assets/shared/js/components/ui.js";
-import { createTable } from "/assets/shared/js/components/table.js";
+import { createTable, fold } from "/assets/shared/js/components/table.js";
 
 /* The launcher takes a souvenir for every achievement, so there can be
    hundreds. The rest is one click away. */
 const SOUVENIRS = 12;
 const IMAGES = 6;
 const ACHIEVEMENTS = 25;
-
 
 export default {
   title: "Library",
@@ -192,15 +191,16 @@ function customImage(item) {
 function achievementsTable() {
   const table = createTable({
     label: "Achievements",
-    key: (row) => fmt.gamePath(row.game),
+    /* A launcher that sends no store ID leaves the game unknown. */
+    key: (row) => row.remoteGameId,
     empty: () => empty("Nothing synced yet", "Achievements sync while you play."),
     columns: [
-      { key: "game", label: "Game", min: 160, render: (row) => gameCell(row.game, { link: false, sub: "" }) },
+      { key: "game", label: "Game", min: 160, render: (row) => gameCell(row.game, { link: false, sub: "", unknown: true }) },
       {
         key: "unlocked",
         label: "Unlocked",
         width: 96,
-        render: (row) => h("span", { class: "nowrap", text: `${fmt.number(row.unlocked)} of ${fmt.number(row.total)}` }),
+        render: (row) => twoLines(`${fmt.number(row.unlocked)} of ${fmt.number(row.total)}`, fold("synced", ago(row.updatedAt))),
       },
       {
         key: "progress",

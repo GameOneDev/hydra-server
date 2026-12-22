@@ -70,9 +70,10 @@ export function facts(pairs, { inline = false, className = "" } = {}) {
 
 /** Two lines in one cell: what it is, and a quieter line about it. `more` is a
  *  third, for what a dropped column leaves behind (see `fold` in table.js). */
-export function twoLines(main, sub, { title, more } = {}) {
-  /* What is cut off can be read by hovering over it. */
-  const all = typeof sub === "string" ? sub : sub instanceof Element && !sub.title ? sub.textContent : null;
+export function twoLines(main, sub, { title, more, about } = {}) {
+  /* What is cut off can be read by hovering over it. `about` is that text for
+     a line made of several parts. */
+  const all = about ?? (typeof sub === "string" ? sub : sub instanceof Element && !sub.title ? sub.textContent : null);
   return h(
     "div",
     { class: "two", title: title ?? null },
@@ -233,7 +234,7 @@ export function tabs({ items, active, onSelect, label }) {
         if (at < 0) return;
         event.preventDefault();
         const target = all[(at + step + all.length) % all.length];
-        target.focus();
+        target.focus({ preventScroll: true });
         target.click();
       },
     },
@@ -520,7 +521,7 @@ export function cover(game, { large = false, fallback = "gamepad-2" } = {}) {
   return picture([large ? fmt.steamPicture(game.coverUrl, "header") : null, game.coverUrl], size, blank);
 }
 
-export function userCell(user, { link = true, sub } = {}) {
+export function userCell(user, { link = true, sub, about } = {}) {
   if (!user?.id) return h("span", { class: "faint", text: "Nobody" });
   const name = fmt.userName(user);
   return h(
@@ -530,7 +531,7 @@ export function userCell(user, { link = true, sub } = {}) {
     twoLines(
       link ? h("a", { class: "link", href: `#${fmt.userPath(user)}` }, h("b", { text: name })) : h("b", { text: name }),
       sub ?? (user.username ? `@${user.username}` : user.id),
-      { title: name },
+      { title: name, about },
     ),
   );
 }
@@ -555,12 +556,13 @@ export function deviceList(devices) {
   );
 }
 
-/** `sub` replaces the store id under the name, `more` is a line below it. */
-export function gameCell(game, { link = true, sub, more, fallback } = {}) {
+/** `sub` replaces the store id under the name, `more` is a line below it.
+ *  `unknown`: without an ID it is still a game, just not known which. */
+export function gameCell(game, { link = true, sub, more, fallback, unknown = false } = {}) {
   if (!game?.objectId) {
     /* A memory card belongs to no single game, and is still something. */
-    const none = h("span", { class: "faint", text: "No game" });
-    return sub || more ? h("div", { class: "game" }, cover(null, { fallback }), twoLines(none, sub, { more })) : none;
+    const none = h("span", { class: "faint", text: unknown ? "Unknown game" : "No game" });
+    return sub || more || unknown ? h("div", { class: "game" }, cover(null, { fallback }), twoLines(none, sub, { more })) : none;
   }
   const name = fmt.gameName(game);
   return h(
@@ -689,8 +691,11 @@ const overlays = new Set();
  * Closes everything on top of the page: another screen is about to show. One
  * with unsaved edits asks first, unless `force` is set.
  */
-export function closeOverlays({ force = false } = {}) {
-  for (const { request, finish } of [...overlays]) (force ? finish : request)();
+export function closeOverlays({ force = false, kept = false } = {}) {
+  for (const { request, finish, keep } of [...overlays]) {
+    if (force) finish();
+    else if (keep === kept) request();
+  }
 }
 
 /**
@@ -700,7 +705,7 @@ export function closeOverlays({ force = false } = {}) {
  * `mayClose` is asked before Escape, the backdrop or the close button takes
  * effect, and may return a promise.
  */
-function overlay(className, label, { mayClose, onClose } = {}) {
+function overlay(className, label, { mayClose, onClose, keep = false } = {}) {
   const dialog = h("dialog", { class: className, "aria-label": label });
   let asking = false;
   let closed = false;
@@ -743,7 +748,7 @@ function overlay(className, label, { mayClose, onClose } = {}) {
     if (outside && isOutside(event)) request();
   });
 
-  const entry = { request, finish };
+  const entry = { request, finish, keep };
   overlays.add(entry);
   return {
     dialog,
@@ -757,7 +762,8 @@ function overlay(className, label, { mayClose, onClose } = {}) {
 }
 
 /** For overlays that bring their own content (a node or several): the search,
- *  the menu of a small screen. */
+ *  the menu of a small screen. With `keep` it isn't part of the screen under
+ *  it, and stays when another one arrives. */
 export function openOverlay(className, label, content, options) {
   const { dialog, finish, show } = overlay(className, label, options);
   dialog.append(...[content].flat());
